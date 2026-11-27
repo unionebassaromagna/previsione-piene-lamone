@@ -1,0 +1,912 @@
+{
+  "schema_version": 1,
+  "csv_signature": "[[\"piena_dic_2024.csv\", 168591, 1795708587], [\"piena_dic_2025.csv\", 127022, 1795675340], [\"piena_mar_2025.csv\", 84500, 1795675321], [\"piena_set_2024.csv\", 86033, 1795675299]]",
+  "event_files": [
+    "piena_dic_2024.csv",
+    "piena_dic_2025.csv",
+    "piena_mar_2025.csv",
+    "piena_set_2024.csv"
+  ],
+  "event_names": [
+    "Settembre 2024",
+    "Dicembre 2024",
+    "Marzo 2025",
+    "Dicembre 2025"
+  ],
+  "n_events": 4,
+  "n_waves_matched": 6,
+  "stations_order": [
+    "Marradi",
+    "Strada Casale",
+    "Modigliana",
+    "Sarna",
+    "Rivalta RA",
+    "Faenza",
+    "Reda",
+    "Pieve Cesato",
+    "Mezzano"
+  ],
+  "waves": [
+    {
+      "evento": "Settembre 2024",
+      "onda": "Settembre 2024",
+      "principale": true,
+      "peaks": {
+        "Marradi": {
+          "level_m": 0.96,
+          "time_utc": "2024-09-18 22:00",
+          "truncated": false
+        },
+        "Strada Casale": {
+          "level_m": 2.36,
+          "time_utc": "2024-09-18 17:00",
+          "truncated": false
+        },
+        "Modigliana": {
+          "level_m": 2.31,
+          "time_utc": "2024-09-18 16:30",
+          "truncated": false
+        },
+        "Sarna": {
+          "level_m": 3.73,
+          "time_utc": "2024-09-18 18:45",
+          "truncated": false
+        },
+        "Rivalta RA": {
+          "level_m": 6.57,
+          "time_utc": "2024-09-18 20:30",
+          "truncated": false
+        },
+        "Faenza": {
+          "level_m": 7.84,
+          "time_utc": "2024-09-18 23:45",
+          "truncated": false
+        },
+        "Reda": {
+          "level_m": 11.36,
+          "time_utc": "2024-09-19 00:30",
+          "truncated": false
+        },
+        "Pieve Cesato": {
+          "level_m": 11.3,
+          "time_utc": "2024-09-19 02:00",
+          "truncated": false
+        },
+        "Mezzano": {
+          "level_m": 8.63,
+          "time_utc": "2024-09-19 08:30",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "evento": "Dicembre 2024",
+      "onda": "Dicembre 2024 (Onda 1)",
+      "principale": false,
+      "peaks": {
+        "Marradi": {
+          "level_m": 0.43,
+          "time_utc": "2024-12-08 21:00",
+          "truncated": false
+        },
+        "Strada Casale": {
+          "level_m": 0.61,
+          "time_utc": "2024-12-08 20:30",
+          "truncated": false
+        },
+        "Modigliana": {
+          "level_m": 0.77,
+          "time_utc": "2024-12-08 20:00",
+          "truncated": false
+        },
+        "Sarna": {
+          "level_m": 1.3,
+          "time_utc": "2024-12-08 20:45",
+          "truncated": false
+        },
+        "Rivalta RA": {
+          "level_m": 2.61,
+          "time_utc": "2024-12-08 22:00",
+          "truncated": false
+        },
+        "Faenza": {
+          "level_m": 1.58,
+          "time_utc": "2024-12-08 23:00",
+          "truncated": false
+        },
+        "Reda": {
+          "level_m": 4.17,
+          "time_utc": "2024-12-09 00:45",
+          "truncated": false
+        },
+        "Pieve Cesato": {
+          "level_m": 4.59,
+          "time_utc": "2024-12-09 02:15",
+          "truncated": false
+        },
+        "Mezzano": {
+          "level_m": 3.56,
+          "time_utc": "2024-12-09 08:15",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "evento": "Dicembre 2024",
+      "onda": "Dicembre 2024 (Onda 2)",
+      "principale": true,
+      "peaks": {
+        "Marradi": {
+          "level_m": 0.57,
+          "time_utc": "2024-12-09 15:15",
+          "truncated": false
+        },
+        "Strada Casale": {
+          "level_m": 0.84,
+          "time_utc": "2024-12-09 20:15",
+          "truncated": false
+        },
+        "Modigliana": {
+          "level_m": 1.13,
+          "time_utc": "2024-12-09 16:30",
+          "truncated": false
+        },
+        "Sarna": {
+          "level_m": 2.32,
+          "time_utc": "2024-12-09 22:45",
+          "truncated": false
+        },
+        "Rivalta RA": {
+          "level_m": 4.46,
+          "time_utc": "2024-12-09 20:45",
+          "truncated": false
+        },
+        "Faenza": {
+          "level_m": 3.62,
+          "time_utc": "2024-12-09 22:45",
+          "truncated": false
+        },
+        "Reda": {
+          "level_m": 6.81,
+          "time_utc": "2024-12-10 00:15",
+          "truncated": false
+        },
+        "Pieve Cesato": {
+          "level_m": 7.29,
+          "time_utc": "2024-12-10 01:30",
+          "truncated": false
+        },
+        "Mezzano": {
+          "level_m": 6.67,
+          "time_utc": "2024-12-10 07:15",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "evento": "Marzo 2025",
+      "onda": "Marzo 2025",
+      "principale": true,
+      "peaks": {
+        "Marradi": {
+          "level_m": 3.03,
+          "time_utc": "2025-03-14 11:15",
+          "truncated": false
+        },
+        "Strada Casale": {
+          "level_m": 2.79,
+          "time_utc": "2025-03-14 12:45",
+          "truncated": false
+        },
+        "Modigliana": {
+          "level_m": 1.63,
+          "time_utc": "2025-03-14 12:45",
+          "truncated": false
+        },
+        "Sarna": {
+          "level_m": 3.75,
+          "time_utc": "2025-03-14 20:00",
+          "truncated": false
+        },
+        "Rivalta RA": {
+          "level_m": 4.55,
+          "time_utc": "2025-03-14 15:15",
+          "truncated": false
+        },
+        "Faenza": {
+          "level_m": 6.14,
+          "time_utc": "2025-03-14 19:30",
+          "truncated": false
+        },
+        "Reda": {
+          "level_m": 9.65,
+          "time_utc": "2025-03-14 20:30",
+          "truncated": false
+        },
+        "Pieve Cesato": {
+          "level_m": 9.88,
+          "time_utc": "2025-03-14 21:30",
+          "truncated": false
+        },
+        "Mezzano": {
+          "level_m": 8.08,
+          "time_utc": "2025-03-14 23:00",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "evento": "Dicembre 2025",
+      "onda": "Dicembre 2025 (Onda 1)",
+      "principale": false,
+      "peaks": {
+        "Marradi": {
+          "level_m": 1.22,
+          "time_utc": "2025-12-24 15:30",
+          "truncated": false
+        },
+        "Strada Casale": {
+          "level_m": 1.15,
+          "time_utc": "2025-12-24 17:15",
+          "truncated": false
+        },
+        "Modigliana": {
+          "level_m": 0.9,
+          "time_utc": "2025-12-24 16:45",
+          "truncated": false
+        },
+        "Sarna": {
+          "level_m": 2.82,
+          "time_utc": "2025-12-24 18:30",
+          "truncated": false
+        },
+        "Rivalta RA": {
+          "level_m": 2.99,
+          "time_utc": "2025-12-24 18:45",
+          "truncated": false
+        },
+        "Faenza": {
+          "level_m": 3.08,
+          "time_utc": "2025-12-24 20:30",
+          "truncated": false
+        },
+        "Reda": {
+          "level_m": 5.88,
+          "time_utc": "2025-12-24 21:45",
+          "truncated": false
+        },
+        "Pieve Cesato": {
+          "level_m": 6.23,
+          "time_utc": "2025-12-24 23:30",
+          "truncated": false
+        },
+        "Mezzano": {
+          "level_m": 6.04,
+          "time_utc": "2025-12-25 01:30",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "evento": "Dicembre 2025",
+      "onda": "Dicembre 2025 (Onda 2)",
+      "principale": true,
+      "peaks": {
+        "Marradi": {
+          "level_m": 1.38,
+          "time_utc": "2025-12-25 14:30",
+          "truncated": false
+        },
+        "Strada Casale": {
+          "level_m": 1.54,
+          "time_utc": "2025-12-25 16:30",
+          "truncated": false
+        },
+        "Modigliana": {
+          "level_m": 1.72,
+          "time_utc": "2025-12-25 15:15",
+          "truncated": false
+        },
+        "Sarna": {
+          "level_m": 4.07,
+          "time_utc": "2025-12-25 17:30",
+          "truncated": false
+        },
+        "Rivalta RA": {
+          "level_m": 5.19,
+          "time_utc": "2025-12-25 17:30",
+          "truncated": false
+        },
+        "Faenza": {
+          "level_m": 5.18,
+          "time_utc": "2025-12-25 19:15",
+          "truncated": false
+        },
+        "Reda": {
+          "level_m": 8.18,
+          "time_utc": "2025-12-25 20:45",
+          "truncated": false
+        },
+        "Pieve Cesato": {
+          "level_m": 8.61,
+          "time_utc": "2025-12-25 22:15",
+          "truncated": false
+        },
+        "Mezzano": {
+          "level_m": 8.09,
+          "time_utc": "2025-12-26 01:00",
+          "truncated": false
+        }
+      }
+    }
+  ],
+  "main_peaks_by_event": {
+    "Settembre 2024": {
+      "Marradi": {
+        "level_m": 0.96,
+        "time_utc": "2024-09-18 22:00",
+        "truncated": false
+      },
+      "Strada Casale": {
+        "level_m": 2.36,
+        "time_utc": "2024-09-18 17:00",
+        "truncated": false
+      },
+      "Modigliana": {
+        "level_m": 2.31,
+        "time_utc": "2024-09-18 16:30",
+        "truncated": false
+      },
+      "Sarna": {
+        "level_m": 3.73,
+        "time_utc": "2024-09-18 18:45",
+        "truncated": false
+      },
+      "Rivalta RA": {
+        "level_m": 6.57,
+        "time_utc": "2024-09-18 20:30",
+        "truncated": false
+      },
+      "Faenza": {
+        "level_m": 7.84,
+        "time_utc": "2024-09-18 23:45",
+        "truncated": false
+      },
+      "Reda": {
+        "level_m": 11.36,
+        "time_utc": "2024-09-19 00:30",
+        "truncated": false
+      },
+      "Pieve Cesato": {
+        "level_m": 11.3,
+        "time_utc": "2024-09-19 02:00",
+        "truncated": false
+      },
+      "Mezzano": {
+        "level_m": 8.63,
+        "time_utc": "2024-09-19 08:30",
+        "truncated": false
+      }
+    },
+    "Dicembre 2024": {
+      "Marradi": {
+        "level_m": 0.57,
+        "time_utc": "2024-12-09 15:15",
+        "truncated": false
+      },
+      "Strada Casale": {
+        "level_m": 0.84,
+        "time_utc": "2024-12-09 20:15",
+        "truncated": false
+      },
+      "Modigliana": {
+        "level_m": 1.13,
+        "time_utc": "2024-12-09 16:30",
+        "truncated": false
+      },
+      "Sarna": {
+        "level_m": 2.32,
+        "time_utc": "2024-12-09 22:45",
+        "truncated": false
+      },
+      "Rivalta RA": {
+        "level_m": 4.46,
+        "time_utc": "2024-12-09 20:45",
+        "truncated": false
+      },
+      "Faenza": {
+        "level_m": 3.62,
+        "time_utc": "2024-12-09 22:45",
+        "truncated": false
+      },
+      "Reda": {
+        "level_m": 6.81,
+        "time_utc": "2024-12-10 00:15",
+        "truncated": false
+      },
+      "Pieve Cesato": {
+        "level_m": 7.29,
+        "time_utc": "2024-12-10 01:30",
+        "truncated": false
+      },
+      "Mezzano": {
+        "level_m": 6.67,
+        "time_utc": "2024-12-10 07:15",
+        "truncated": false
+      }
+    },
+    "Marzo 2025": {
+      "Marradi": {
+        "level_m": 3.03,
+        "time_utc": "2025-03-14 11:15",
+        "truncated": false
+      },
+      "Strada Casale": {
+        "level_m": 2.79,
+        "time_utc": "2025-03-14 12:45",
+        "truncated": false
+      },
+      "Modigliana": {
+        "level_m": 1.63,
+        "time_utc": "2025-03-14 12:45",
+        "truncated": false
+      },
+      "Sarna": {
+        "level_m": 3.75,
+        "time_utc": "2025-03-14 20:00",
+        "truncated": false
+      },
+      "Rivalta RA": {
+        "level_m": 4.55,
+        "time_utc": "2025-03-14 15:15",
+        "truncated": false
+      },
+      "Faenza": {
+        "level_m": 6.14,
+        "time_utc": "2025-03-14 19:30",
+        "truncated": false
+      },
+      "Reda": {
+        "level_m": 9.65,
+        "time_utc": "2025-03-14 20:30",
+        "truncated": false
+      },
+      "Pieve Cesato": {
+        "level_m": 9.88,
+        "time_utc": "2025-03-14 21:30",
+        "truncated": false
+      },
+      "Mezzano": {
+        "level_m": 8.08,
+        "time_utc": "2025-03-14 23:00",
+        "truncated": false
+      }
+    },
+    "Dicembre 2025": {
+      "Marradi": {
+        "level_m": 1.38,
+        "time_utc": "2025-12-25 14:30",
+        "truncated": false
+      },
+      "Strada Casale": {
+        "level_m": 1.54,
+        "time_utc": "2025-12-25 16:30",
+        "truncated": false
+      },
+      "Modigliana": {
+        "level_m": 1.72,
+        "time_utc": "2025-12-25 15:15",
+        "truncated": false
+      },
+      "Sarna": {
+        "level_m": 4.07,
+        "time_utc": "2025-12-25 17:30",
+        "truncated": false
+      },
+      "Rivalta RA": {
+        "level_m": 5.19,
+        "time_utc": "2025-12-25 17:30",
+        "truncated": false
+      },
+      "Faenza": {
+        "level_m": 5.18,
+        "time_utc": "2025-12-25 19:15",
+        "truncated": false
+      },
+      "Reda": {
+        "level_m": 8.18,
+        "time_utc": "2025-12-25 20:45",
+        "truncated": false
+      },
+      "Pieve Cesato": {
+        "level_m": 8.61,
+        "time_utc": "2025-12-25 22:15",
+        "truncated": false
+      },
+      "Mezzano": {
+        "level_m": 8.09,
+        "time_utc": "2025-12-26 01:00",
+        "truncated": false
+      }
+    }
+  },
+  "relations": {
+    "Marradi": {
+      "Strada Casale": {
+        "n_waves": 4,
+        "lag_hours": 2.15,
+        "lag_minutes": 129,
+        "lag_std_hours": 1.42,
+        "slope": 0.7749,
+        "intercept": 0.3788,
+        "ratio_median": 1.0293,
+        "w_ols": 0.87,
+        "corr": 0.991,
+        "mae_m": 0.08
+      },
+      "Sarna": {
+        "n_waves": 4,
+        "lag_hours": 5.38,
+        "lag_minutes": 323,
+        "lag_std_hours": 2.6,
+        "slope": 0.481,
+        "intercept": 2.4945,
+        "ratio_median": 2.6304,
+        "w_ols": 0.65,
+        "corr": 0.649,
+        "mae_m": 0.67
+      },
+      "Faenza": {
+        "n_waves": 6,
+        "lag_hours": 4.88,
+        "lag_minutes": 293,
+        "lag_std_hours": 2.46,
+        "slope": 1.1129,
+        "intercept": 3.1655,
+        "ratio_median": 3.714,
+        "w_ols": 0.65,
+        "corr": 0.477,
+        "mae_m": 1.57
+      },
+      "Reda": {
+        "n_waves": 6,
+        "lag_hours": 6.22,
+        "lag_minutes": 373,
+        "lag_std_hours": 2.48,
+        "slope": 1.3239,
+        "intercept": 6.0003,
+        "ratio_median": 7.8126,
+        "w_ols": 0.65,
+        "corr": 0.493,
+        "mae_m": 2.4
+      },
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 7.76,
+        "lag_minutes": 466,
+        "lag_std_hours": 2.33,
+        "slope": 1.2742,
+        "intercept": 6.3715,
+        "ratio_median": 8.4568,
+        "w_ols": 0.65,
+        "corr": 0.504,
+        "mae_m": 2.45
+      },
+      "Mezzano": {
+        "n_waves": 5,
+        "lag_hours": 10.62,
+        "lag_minutes": 637,
+        "lag_std_hours": 0.62,
+        "slope": 1.1407,
+        "intercept": 5.2784,
+        "ratio_median": 5.8623,
+        "w_ols": 0.65,
+        "corr": 0.551,
+        "mae_m": 1.8
+      }
+    },
+    "Strada Casale": {
+      "Sarna": {
+        "n_waves": 6,
+        "lag_hours": 1.83,
+        "lag_minutes": 110,
+        "lag_std_hours": 2.3,
+        "slope": 0.9414,
+        "intercept": 1.5408,
+        "ratio_median": 2.2917,
+        "w_ols": 0.95,
+        "corr": 0.799,
+        "mae_m": 0.45
+      },
+      "Faenza": {
+        "n_waves": 6,
+        "lag_hours": 3.43,
+        "lag_minutes": 206,
+        "lag_std_hours": 1.9,
+        "slope": 2.2281,
+        "intercept": 1.1235,
+        "ratio_median": 3.0001,
+        "w_ols": 0.95,
+        "corr": 0.886,
+        "mae_m": 0.9
+      },
+      "Reda": {
+        "n_waves": 6,
+        "lag_hours": 4.78,
+        "lag_minutes": 287,
+        "lag_std_hours": 1.6,
+        "slope": 2.584,
+        "intercept": 3.6741,
+        "ratio_median": 5.2124,
+        "w_ols": 0.95,
+        "corr": 0.892,
+        "mae_m": 1.02
+      },
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 6.32,
+        "lag_minutes": 379,
+        "lag_std_hours": 1.5,
+        "slope": 2.4195,
+        "intercept": 4.2371,
+        "ratio_median": 5.5042,
+        "w_ols": 0.95,
+        "corr": 0.888,
+        "mae_m": 1.0
+      },
+      "Mezzano": {
+        "n_waves": 5,
+        "lag_hours": 10.13,
+        "lag_minutes": 608,
+        "lag_std_hours": 1.37,
+        "slope": 1.5351,
+        "intercept": 4.3603,
+        "ratio_median": 5.2532,
+        "w_ols": 0.65,
+        "corr": 0.743,
+        "mae_m": 1.21
+      }
+    },
+    "Modigliana": {
+      "Rivalta RA": {
+        "n_waves": 6,
+        "lag_hours": 2.56,
+        "lag_minutes": 154,
+        "lag_std_hours": 0.93,
+        "slope": 2.2017,
+        "intercept": 1.2907,
+        "ratio_median": 3.1698,
+        "w_ols": 0.95,
+        "corr": 0.962,
+        "mae_m": 0.31
+      },
+      "Faenza": {
+        "n_waves": 6,
+        "lag_hours": 5.14,
+        "lag_minutes": 308,
+        "lag_std_hours": 1.64,
+        "slope": 3.4638,
+        "intercept": -0.3106,
+        "ratio_median": 3.2987,
+        "w_ols": 0.95,
+        "corr": 0.972,
+        "mae_m": 0.41
+      },
+      "Reda": {
+        "n_waves": 6,
+        "lag_hours": 6.56,
+        "lag_minutes": 394,
+        "lag_std_hours": 1.4,
+        "slope": 3.9449,
+        "intercept": 2.1126,
+        "ratio_median": 5.6679,
+        "w_ols": 0.95,
+        "corr": 0.961,
+        "mae_m": 0.55
+      },
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 7.88,
+        "lag_minutes": 473,
+        "lag_std_hours": 1.25,
+        "slope": 3.7011,
+        "intercept": 2.7648,
+        "ratio_median": 6.0112,
+        "w_ols": 0.95,
+        "corr": 0.958,
+        "mae_m": 0.54
+      },
+      "Mezzano": {
+        "n_waves": 4,
+        "lag_hours": 10.1,
+        "lag_minutes": 606,
+        "lag_std_hours": 1.27,
+        "slope": 3.3649,
+        "intercept": 2.2196,
+        "ratio_median": 4.8303,
+        "w_ols": 0.87,
+        "corr": 0.926,
+        "mae_m": 0.6
+      }
+    },
+    "Sarna": {
+      "Faenza": {
+        "n_waves": 4,
+        "lag_hours": 2.38,
+        "lag_minutes": 143,
+        "lag_std_hours": 1.31,
+        "slope": 1.7645,
+        "intercept": -0.8383,
+        "ratio_median": 1.2441,
+        "w_ols": 0.87,
+        "corr": 0.83,
+        "mae_m": 1.08
+      },
+      "Reda": {
+        "n_waves": 6,
+        "lag_hours": 3.17,
+        "lag_minutes": 190,
+        "lag_std_hours": 1.69,
+        "slope": 2.0054,
+        "intercept": 1.6621,
+        "ratio_median": 2.7543,
+        "w_ols": 0.95,
+        "corr": 0.838,
+        "mae_m": 1.05
+      },
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 4.71,
+        "lag_minutes": 283,
+        "lag_std_hours": 1.87,
+        "slope": 1.9168,
+        "intercept": 2.236,
+        "ratio_median": 2.8321,
+        "w_ols": 0.95,
+        "corr": 0.851,
+        "mae_m": 0.98
+      },
+      "Mezzano": {
+        "n_waves": 6,
+        "lag_hours": 8.22,
+        "lag_minutes": 493,
+        "lag_std_hours": 3.42,
+        "slope": 1.6294,
+        "intercept": 1.9596,
+        "ratio_median": 2.2342,
+        "w_ols": 0.95,
+        "corr": 0.942,
+        "mae_m": 0.5
+      }
+    },
+    "Rivalta RA": {
+      "Faenza": {
+        "n_waves": 6,
+        "lag_hours": 2.06,
+        "lag_minutes": 124,
+        "lag_std_hours": 1.09,
+        "slope": 1.4213,
+        "intercept": -1.6732,
+        "ratio_median": 1.0141,
+        "w_ols": 0.95,
+        "corr": 0.926,
+        "mae_m": 0.68
+      },
+      "Reda": {
+        "n_waves": 6,
+        "lag_hours": 3.48,
+        "lag_minutes": 209,
+        "lag_std_hours": 0.83,
+        "slope": 1.6302,
+        "intercept": 0.5104,
+        "ratio_median": 1.6634,
+        "w_ols": 0.95,
+        "corr": 0.921,
+        "mae_m": 0.79
+      },
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 4.87,
+        "lag_minutes": 292,
+        "lag_std_hours": 0.65,
+        "slope": 1.5402,
+        "intercept": 1.2144,
+        "ratio_median": 1.7393,
+        "w_ols": 0.95,
+        "corr": 0.925,
+        "mae_m": 0.69
+      },
+      "Mezzano": {
+        "n_waves": 6,
+        "lag_hours": 9.05,
+        "lag_minutes": 543,
+        "lag_std_hours": 1.9,
+        "slope": 1.1258,
+        "intercept": 1.8973,
+        "ratio_median": 1.5271,
+        "w_ols": 0.95,
+        "corr": 0.881,
+        "mae_m": 0.73
+      }
+    },
+    "Faenza": {
+      "Reda": {
+        "n_waves": 6,
+        "lag_hours": 1.34,
+        "lag_minutes": 80,
+        "lag_std_hours": 0.34,
+        "slope": 1.1434,
+        "intercept": 2.4457,
+        "ratio_median": 1.7302,
+        "w_ols": 0.95,
+        "corr": 0.998,
+        "mae_m": 0.13
+      },
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 2.81,
+        "lag_minutes": 169,
+        "lag_std_hours": 0.44,
+        "slope": 1.073,
+        "intercept": 3.076,
+        "ratio_median": 1.838,
+        "w_ols": 0.95,
+        "corr": 0.996,
+        "mae_m": 0.18
+      },
+      "Mezzano": {
+        "n_waves": 6,
+        "lag_hours": 6.99,
+        "lag_minutes": 419,
+        "lag_std_hours": 2.16,
+        "slope": 0.7662,
+        "intercept": 3.341,
+        "ratio_median": 1.7022,
+        "w_ols": 0.95,
+        "corr": 0.926,
+        "mae_m": 0.59
+      }
+    },
+    "Reda": {
+      "Pieve Cesato": {
+        "n_waves": 6,
+        "lag_hours": 1.47,
+        "lag_minutes": 88,
+        "lag_std_hours": 0.24,
+        "slope": 0.9351,
+        "intercept": 0.8063,
+        "ratio_median": 1.056,
+        "w_ols": 0.95,
+        "corr": 0.999,
+        "mae_m": 0.1
+      },
+      "Mezzano": {
+        "n_waves": 6,
+        "lag_hours": 5.58,
+        "lag_minutes": 335,
+        "lag_std_hours": 2.09,
+        "slope": 0.6665,
+        "intercept": 1.7293,
+        "ratio_median": 0.9166,
+        "w_ols": 0.95,
+        "corr": 0.927,
+        "mae_m": 0.58
+      }
+    },
+    "Pieve Cesato": {
+      "Mezzano": {
+        "n_waves": 6,
+        "lag_hours": 4.18,
+        "lag_minutes": 251,
+        "lag_std_hours": 2.04,
+        "slope": 0.7191,
+        "intercept": 1.1045,
+        "ratio_median": 0.8664,
+        "w_ols": 0.95,
+        "corr": 0.941,
+        "mae_m": 0.53
+      }
+    },
+    "Mezzano": {}
+  }
+}
