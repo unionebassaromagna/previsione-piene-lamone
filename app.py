@@ -20,37 +20,11 @@ Web App locale Streamlit per il monitoraggio e la previsione delle piene sul fiu
 from __future__ import annotations
 
 import hmac
-import json
-import re
 from typing import Dict, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
-import numpy as np
-import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 
-from analisi_dati import BASE_DIR, discover_arpae_csv_files, get_csv_signature
-from modello_predittivo import (
-    BAND_HALFWIDTH_BY_H,
-    METRICS_PATH,
-    MODEL_PATH,
-    compute_auto_upstream_weight,
-    load_model_bundle,
-    predict_univariate_6h,
-)
-from propagazione_picchi import (
-    BASIN_STATIONS_META,
-    ORDERED_STATIONS,
-    load_propagation_model,
-    parse_peak_time_input,
-    propagate_peaks,
-)
-
-TZ_UTC = ZoneInfo("UTC")
-TZ_ROME = ZoneInfo("Europe/Rome")
 MIN_VALID_POINTS = 4
-
 PROP_COL_TIME = "Orario Picco Osservato"
 PROP_COL_LEVEL = "Valore Picco Osservato (m)"
 SINGLE_STATIONS: List[str] = ["Reda", "Pieve Cesato", "Mezzano"]
@@ -215,8 +189,45 @@ def require_authentication() -> None:
     st.stop()
 
 
-# Verifica autenticazione PRIMA di caricare qualsiasi dato, modello o grafico
+# Verifica autenticazione PRIMA di importare librerie pesanti o caricare dati/grafici
 require_authentication()
+
+# ---------------------------------------------------------------------------
+# Lazy Loading: librerie scientifiche e moduli di calcolo caricati SOLO dopo il login
+# ---------------------------------------------------------------------------
+import json
+import re
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+
+from analisi_dati import (
+    BASE_DIR,
+    discover_arpae_csv_files,
+    get_csv_signature,
+    load_all_events,
+)
+from modello_predittivo import (
+    BAND_HALFWIDTH_BY_H,
+    METRICS_PATH,
+    MODEL_PATH,
+    compute_auto_upstream_weight,
+    load_model_bundle,
+    predict_univariate_6h,
+)
+from propagazione_picchi import (
+    BASIN_STATIONS_META,
+    ORDERED_STATIONS,
+    PROPAGATION_CACHE_PATH,
+    load_propagation_model,
+    parse_peak_time_input,
+    propagate_peaks,
+)
+
+TZ_UTC = ZoneInfo("UTC")
+TZ_ROME = ZoneInfo("Europe/Rome")
 
 
 # ---------------------------------------------------------------------------
@@ -271,23 +282,64 @@ def parse_single_level_value(raw_val) -> Tuple[Optional[float], bool]:
 
 
 # ---------------------------------------------------------------------------
-# Caricamento risorse con caching legato dinamicamente alla firma dei CSV (*.csv)
+# Caching totale dei dati CSV (@st.cache_data) e dei modelli/parametri (@st.cache_resource)
 # ---------------------------------------------------------------------------
-@st.cache_resource(show_spinner="Caricamento e calibrazione modello univariato sui CSV storici...")
-def get_model_bundle(csv_signature: str) -> dict:
-    _ = csv_signature
-    return load_model_bundle(MODEL_PATH, BASE_DIR)
-
-
-@st.cache_data(show_spinner="Analisi Peak-to-Peak sui CSV storici...")
-def get_propagation_model_cached(csv_signature: str) -> dict:
-    _ = csv_signature
-    return load_propagation_model(BASE_DIR)
-
-
 @st.cache_data(show_spinner=False)
-def get_reference_metadata(csv_signature: str) -> Tuple[dict, dict]:
+def get_csv_catalog_cached() -> Tuple[str, List[str]]:
+    """Scansiona i CSV storici Arpae-SIMC una sola volta all'avvio del server."""
+    files = discover_arpae_csv_files(BASE_DIR)
+    csv_sig = get_csv_signature(BASE_DIR)
+    return csv_sig, [p.name for p in files]
+
+
+@st.cache_data(show_spinner="Lettura e pulizia CSV storici Arpae-SIMC...")
+def load_and_clean_csv_events_cached(
+    csv_signature: str,
+) -> Tuple[Dict[str, pd.DataFrame], Dict[str, Dict[str, dict]]]:
+    """
+    Legge dal disco e pulisce tutti i file .csv storici UNA SOLA VOLTA
+    (restano in cache tra tutti i clic/interazioni finché non si svuota la cache).
+    """
     _ = csv_signature
+    return load_all_events(BASE_DIR)
+
+
+@st.cache_resource(show_spinner="Caricamento e calibrazione modelli sui CSV storici...")
+def get_calibrated_app_resources(csv_signature: str) -> dict:
+    """
+    Addestra/calibra o carica in RAM condivisa tra tutti gli utenti:
+    - Modelli di regressione univariati (Reda, Pieve Cesato, Mezzano)
+    - Parametri storici Peak-to-Peak (lag time Δt, rapporti di picco, correlazioni)
+    - Tabelle pre-formattate in sola lettura per Scheda 1 (matrice) e Scheda 3 (calibrazione)
+    """
+    # Controlla se occorre leggere/pulire i CSV (solo se i file di cache su disco mancano o sono cambiati)
+    need_csv_load = (not MODEL_PATH.exists()) or (not PROPAGATION_CACHE_PATH.exists())
+    if not need_csv_load:
+        try:
+            prop_disk = json.loads(PROPAGATION_CACHE_PATH.read_text(encoding="utf-8"))
+            if prop_disk.get("csv_signature") != csv_signature:
+                need_csv_load = True
+        except Exception:
+            need_csv_load = True
+
+    events_dfs = None
+    cleaning_report = None
+    if need_csv_load:
+        events_dfs, cleaning_report = load_and_clean_csv_events_cached(csv_signature)
+
+    bundle = load_model_bundle(
+        MODEL_PATH,
+        BASE_DIR,
+        events_dfs=events_dfs,
+        cleaning_report=cleaning_report,
+        csv_signature=csv_signature,
+    )
+    prop_model = load_propagation_model(
+        BASE_DIR,
+        events_dfs=events_dfs,
+        csv_signature=csv_signature,
+    )
+
     metrics_data = (
         json.loads(METRICS_PATH.read_text(encoding="utf-8"))
         if METRICS_PATH.exists()
@@ -299,7 +351,88 @@ def get_reference_metadata(csv_signature: str) -> Tuple[dict, dict]:
         if analysis_path.exists()
         else {}
     )
-    return metrics_data, peaks_summary
+
+    # Pre-costruisce una sola volta i DataFrame statici di diagnostica (zero lavoro sui rerun)
+    key_pairs = [
+        ("Marradi", "Strada Casale"),
+        ("Marradi", "Faenza"),
+        ("Strada Casale", "Faenza"),
+        ("Modigliana", "Rivalta RA"),
+        ("Modigliana", "Faenza"),
+        ("Modigliana", "Reda"),
+        ("Sarna", "Faenza"),
+        ("Rivalta RA", "Faenza"),
+        ("Rivalta RA", "Reda"),
+        ("Faenza", "Reda"),
+        ("Faenza", "Pieve Cesato"),
+        ("Reda", "Pieve Cesato"),
+        ("Pieve Cesato", "Mezzano"),
+    ]
+    rels = prop_model.get("relations", {})
+    rel_rows = []
+    for u, d in key_pairs:
+        r_info = rels.get(u, {}).get(d)
+        if r_info:
+            rel_rows.append(
+                {
+                    "Monte": u,
+                    "Valle": d,
+                    "Ritardo Medio Δt": fmt_dt_duration(r_info["lag_minutes"]),
+                    "Δt (ore)": fmt_it(r_info["lag_hours"]),
+                    "Correlazione (r)": fmt_it(r_info["corr"], decimals=3),
+                    "Rapporto Mediano": fmt_it(r_info["ratio_median"]),
+                    "MAE Storico (m)": fmt_it(r_info["mae_m"]),
+                    "Onde usate": r_info["n_waves"],
+                }
+            )
+    rel_df = pd.DataFrame(rel_rows)
+
+    wave_rows = []
+    for w in prop_model.get("waves", []):
+        row = {"Onda / Evento": w["onda"]}
+        for st_name in ORDERED_STATIONS:
+            pk = w["peaks"].get(st_name)
+            if pk:
+                t_hhmm = pk["time_utc"][11:]
+                flag = " *" if pk.get("truncated") else ""
+                row[st_name] = f"{fmt_it(pk['level_m'])} m ({t_hhmm}){flag}"
+            else:
+                row[st_name] = "—"
+        wave_rows.append(row)
+    wave_df = pd.DataFrame(wave_rows)
+
+    calib_tables: Dict[str, pd.DataFrame] = {}
+    for st_name in SINGLE_STATIONS:
+        m_st = metrics_data.get(st_name)
+        rows = m_st.get("calibration_tests", []) if m_st else []
+        if rows:
+            calib_tables[st_name] = pd.DataFrame(
+                [
+                    {
+                        "Evento": r["evento"],
+                        "Finestra": r["finestra"],
+                        "Picco Reale (m)": fmt_it(r["picco_reale_m"]),
+                        "Picco Previsto (m)": fmt_it(r["picco_previsto_m"]),
+                        "Errore (cm)": f"{r['errore_cm']:+d} cm",
+                        "Parabola Semplice (m)": fmt_it(r["parabola_semplice_m"]),
+                        "Correzione Picco": f"{fmt_it(r['delta_vs_parabola_m'], signed=True)} m",
+                        "Correzione Ritardo": f"{r['ritardo_vs_parabola_min']:+d} min",
+                        "Banda (m)": f"{fmt_it(r['banda_min_m'])} – {fmt_it(r['banda_max_m'])}",
+                    }
+                    for r in rows
+                ]
+            )
+
+    return {
+        "bundle": bundle,
+        "prop_model": prop_model,
+        "metrics_data": metrics_data,
+        "peaks_summary": peaks_summary,
+        "loaded_event_names": bundle.get("event_names", list(peaks_summary.keys())),
+        "rel_df": rel_df,
+        "wave_df": wave_df,
+        "calib_tables": calib_tables,
+    }
 
 
 def format_lead_time(minutes: int) -> str:
@@ -451,6 +584,13 @@ def parse_propagation_editor(df_edit: pd.DataFrame) -> Tuple[Dict[str, dict], Li
     """
     observed: Dict[str, dict] = {}
     warnings_list: List[str] = []
+
+    # Fast-path: evita qualsiasi parsing se tutte le celle dei livelli sono ancora vuote
+    if df_edit.empty or PROP_COL_LEVEL not in df_edit.columns:
+        return observed, warnings_list
+    raw_levels = df_edit[PROP_COL_LEVEL].tolist()
+    if not any(v is not None and str(v).strip() != "" for v in raw_levels):
+        return observed, warnings_list
 
     # Determina data di riferimento dalle sole righe con livello valido
     ref_date: Optional[pd.Timestamp] = None
@@ -626,6 +766,10 @@ def has_any_typed_level(df: Optional[pd.DataFrame]) -> bool:
 
 def editor_df_to_series(df_edit: pd.DataFrame) -> Tuple[pd.Series, List[str]]:
     if df_edit.empty or "Data/Ora" not in df_edit.columns or "Livello idrometrico (m)" not in df_edit.columns:
+        return pd.Series(dtype=float), []
+
+    # Fast-path: salta qualsiasi parsing date/livelli se la tabella è ancora vuota
+    if not has_any_typed_level(df_edit):
         return pd.Series(dtype=float), []
 
     timestamps: List[pd.Timestamp] = []
@@ -1023,14 +1167,18 @@ def create_univariate_figure(
 
 
 # ---------------------------------------------------------------------------
-# Avvio App — Scansione dinamica CSV (*.csv) e Stato Sessione
+# Avvio App — Risorse in RAM condivisa (zero letture disco sui clic)
 # ---------------------------------------------------------------------------
-csv_signature = get_csv_signature(BASE_DIR)
-discovered_csv_names = [p.name for p in discover_arpae_csv_files(BASE_DIR)]
-bundle = get_model_bundle(csv_signature)
-prop_model = get_propagation_model_cached(csv_signature)
-metrics_data, peaks_summary = get_reference_metadata(csv_signature)
-loaded_event_names = bundle.get("event_names", list(peaks_summary.keys()))
+csv_signature, discovered_csv_names = get_csv_catalog_cached()
+_res = get_calibrated_app_resources(csv_signature)
+bundle = _res["bundle"]
+prop_model = _res["prop_model"]
+metrics_data = _res["metrics_data"]
+peaks_summary = _res["peaks_summary"]
+loaded_event_names = _res["loaded_event_names"]
+rel_df_cached = _res["rel_df"]
+wave_df_cached = _res["wave_df"]
+calib_tables_cached = _res["calib_tables"]
 
 if "prop_estimates" not in st.session_state:
     st.session_state["prop_estimates"] = {}
@@ -1052,6 +1200,9 @@ with hdr_right:
         if st.button("🔄 Ricarica CSV", width="stretch", help="Ricarica i CSV storici e svuota la cache"):
             st.cache_data.clear()
             st.cache_resource.clear()
+            st.session_state.pop("prop_render_cache", None)
+            for slug in STATION_STATE_SLUG.values():
+                st.session_state.pop(f"single_fc_cache_{slug}", None)
             st.rerun()
     with b_logout:
         if st.button("🔒 Esci", width="stretch", help="Blocca la sessione e torna al login"):
@@ -1135,105 +1286,130 @@ with tab_prop:
 
     if not observed_inputs:
         st.session_state["prop_estimates"] = {}
+        st.session_state.pop("prop_render_cache", None)
         st.info(
             "Inserisci un valore numerico nella colonna **Valore Picco Osservato (m)** per almeno "
             "**una stazione di monte** (es. **Marradi**, **Modigliana**, **Rivalta RA** o **Faenza**): "
             "le righe con il solo orario precompilato restano inattive finché non inserisci il livello."
         )
     else:
-        prop_results = propagate_peaks(prop_model, observed_inputs)
-        res_by_st = {r["stazione"]: r for r in prop_results}
+        # Memoizzazione: ricalcola propagazione e grafico solo se cambiano davvero i picchi inseriti
+        prop_obs_key = tuple(
+            (k, v["level_m"], v["time"].value if v["time"] is not None else None)
+            for k, v in sorted(observed_inputs.items())
+        )
+        prop_cache = st.session_state.get("prop_render_cache")
+        if prop_cache is None or prop_cache.get("key") != prop_obs_key:
+            prop_results = propagate_peaks(prop_model, observed_inputs)
+            res_by_st = {r["stazione"]: r for r in prop_results}
 
-        # Salva in st.session_state le stime attive per Reda, Pieve Cesato e Mezzano per la Scheda 2
-        saved_estimates: Dict[str, dict] = {}
-        for st_target in SINGLE_STATIONS:
-            r_t = res_by_st.get(st_target)
-            if r_t is not None and r_t.get("livello_m") is not None:
-                saved_estimates[st_target] = {
-                    "level_m": float(r_t["livello_m"]),
-                    "time": r_t["orario"],
-                    "stato": r_t["stato"],
-                    "stazioni_guida": r_t["stazioni_guida"],
-                    "delta_t_min": r_t["delta_t_min"],
-                    "eff_lag_hours": r_t.get("eff_lag_hours"),
-                    "eff_corr": r_t.get("eff_corr"),
-                    "eff_mae_m": r_t.get("eff_mae_m"),
-                }
-        st.session_state["prop_estimates"] = saved_estimates
+            saved_estimates: Dict[str, dict] = {}
+            for st_target in SINGLE_STATIONS:
+                r_t = res_by_st.get(st_target)
+                if r_t is not None and r_t.get("livello_m") is not None:
+                    saved_estimates[st_target] = {
+                        "level_m": float(r_t["livello_m"]),
+                        "time": r_t["orario"],
+                        "stato": r_t["stato"],
+                        "stazioni_guida": r_t["stazioni_guida"],
+                        "delta_t_min": r_t["delta_t_min"],
+                        "eff_lag_hours": r_t.get("eff_lag_hours"),
+                        "eff_corr": r_t.get("eff_corr"),
+                        "eff_mae_m": r_t.get("eff_mae_m"),
+                    }
 
-        # --- KPI CARDS IN EVIDENZA PER I NODI CHIAVE DI VALLE ---
-        obs_names = [s for s in ORDERED_STATIONS if s in observed_inputs]
-        kpi_html_cards = [
-            f'<div class="kpi-card">'
-            f'<div class="kpi-label">Picchi osservati inseriti</div>'
-            f'<div class="kpi-value">{len(obs_names)} / {len(ORDERED_STATIONS)}</div>'
-            f'<div class="kpi-sub">Stazioni: <b>{", ".join(obs_names)}</b></div>'
-            f'</div>'
-        ]
-        for key_st in ("Faenza", "Reda", "Pieve Cesato", "Mezzano"):
-            r_k = res_by_st[key_st]
-            is_obs = r_k["stato"].startswith("Osservato")
-            card_cls = "time" if is_obs else ("peak" if key_st in ("Reda", "Pieve Cesato", "Mezzano") else "est")
-            badge = "🟢 Osservato" if is_obs else ("🔶 Stimato" if r_k["stato"] == "Stimato" else "⚪ In attesa")
-            lvl_txt = f"{fmt_it(r_k['livello_m'])} m" if r_k["livello_m"] is not None else "—"
-            time_txt = r_k["orario"].strftime("%d/%m %H:%M") if r_k["orario"] is not None else "—"
-            kpi_html_cards.append(
-                f'<div class="kpi-card {card_cls}">'
-                f'<div class="kpi-label">{key_st} — {badge}</div>'
-                f'<div class="kpi-value">{lvl_txt}</div>'
-                f'<div class="kpi-sub">Orario picco: <b>{time_txt}</b><br>{r_k["stazioni_guida"]}</div>'
+            obs_names = [s for s in ORDERED_STATIONS if s in observed_inputs]
+            kpi_html_cards = [
+                f'<div class="kpi-card">'
+                f'<div class="kpi-label">Picchi osservati inseriti</div>'
+                f'<div class="kpi-value">{len(obs_names)} / {len(ORDERED_STATIONS)}</div>'
+                f'<div class="kpi-sub">Stazioni: <b>{", ".join(obs_names)}</b></div>'
                 f'</div>'
-            )
-        st.markdown(f'<div class="kpi-grid five-cols">{"".join(kpi_html_cards)}</div>', unsafe_allow_html=True)
-
-        if saved_estimates:
-            sync_parts = [
-                f"**{st_k}**: {fmt_it(v['level_m'])} m"
-                + (f" ({v['time'].strftime('%d/%m %H:%M')})" if v.get("time") is not None else "")
-                for st_k, v in saved_estimates.items()
             ]
-            st.success(
-                "🔗 **Integrazione attiva con la Scheda 2**: target pronti per vincolare la curva locale → "
-                + " · ".join(sync_parts)
-            )
+            for key_st in ("Faenza", "Reda", "Pieve Cesato", "Mezzano"):
+                r_k = res_by_st[key_st]
+                is_obs = r_k["stato"].startswith("Osservato")
+                card_cls = "time" if is_obs else ("peak" if key_st in ("Reda", "Pieve Cesato", "Mezzano") else "est")
+                badge = "🟢 Osservato" if is_obs else ("🔶 Stimato" if r_k["stato"] == "Stimato" else "⚪ In attesa")
+                lvl_txt = f"{fmt_it(r_k['livello_m'])} m" if r_k["livello_m"] is not None else "—"
+                time_txt = r_k["orario"].strftime("%d/%m %H:%M") if r_k["orario"] is not None else "—"
+                kpi_html_cards.append(
+                    f'<div class="kpi-card {card_cls}">'
+                    f'<div class="kpi-label">{key_st} — {badge}</div>'
+                    f'<div class="kpi-value">{lvl_txt}</div>'
+                    f'<div class="kpi-sub">Orario picco: <b>{time_txt}</b><br>{r_k["stazioni_guida"]}</div>'
+                    f'</div>'
+                )
+            kpi_html = f'<div class="kpi-grid five-cols">{"".join(kpi_html_cards)}</div>'
+
+            sync_msg = ""
+            if saved_estimates:
+                sync_parts = [
+                    f"**{st_k}**: {fmt_it(v['level_m'])} m"
+                    + (f" ({v['time'].strftime('%d/%m %H:%M')})" if v.get("time") is not None else "")
+                    for st_k, v in saved_estimates.items()
+                ]
+                sync_msg = (
+                    "🔗 **Integrazione attiva con la Scheda 2**: target pronti per vincolare la curva locale → "
+                    + " · ".join(sync_parts)
+                )
+
+            fig_prop = create_propagation_profile_figure(prop_results)
+
+            summary_rows = []
+            for r in prop_results:
+                if r["stato"] == "Osservato":
+                    badge_st = "🟢 Osservato"
+                elif r["stato"].startswith("Osservato"):
+                    badge_st = f"🔵 {r['stato']}"
+                elif r["stato"] == "Stimato":
+                    badge_st = "🔶 Stimato"
+                else:
+                    badge_st = "⚪ In attesa"
+
+                obs_dt_str = (
+                    compute_observed_delta_t_str(r["stazione"], observed_inputs)
+                    if r["stato"] == "Osservato"
+                    else "—"
+                )
+
+                summary_rows.append(
+                    {
+                        "Stazione": r["stazione"],
+                        "Fiume": STATION_RIVER[r["stazione"]],
+                        "Settore Bacino": r["settore"],
+                        "Stato": badge_st,
+                        "Livello Picco (m)": fmt_it(r["livello_m"]),
+                        "Orario Picco": r["orario"].strftime("%d/%m/%Y %H:%M") if r["orario"] is not None else "—",
+                        "Δt Osservato (da monte)": obs_dt_str,
+                        "Ritardo medio stimato (Δt)": fmt_dt_duration(r["delta_t_min"]),
+                        "Origine Stima / Pesi": r["stazioni_guida"],
+                    }
+                )
+            df_prop_summary = pd.DataFrame(summary_rows)
+            csv_prop = df_prop_summary.to_csv(sep=";", index=False).encode("utf-8-sig")
+
+            prop_cache = {
+                "key": prop_obs_key,
+                "saved_estimates": saved_estimates,
+                "kpi_html": kpi_html,
+                "sync_msg": sync_msg,
+                "fig_prop": fig_prop,
+                "df_prop_summary": df_prop_summary,
+                "csv_prop": csv_prop,
+            }
+            st.session_state["prop_render_cache"] = prop_cache
+
+        st.session_state["prop_estimates"] = prop_cache["saved_estimates"]
+        st.markdown(prop_cache["kpi_html"], unsafe_allow_html=True)
+        if prop_cache["sync_msg"]:
+            st.success(prop_cache["sync_msg"])
 
         # --- GRAFICO DI PROPAGAZIONE LUNGO L'ASTA FLUVIALE ---
-        fig_prop = create_propagation_profile_figure(prop_results)
-        st.plotly_chart(fig_prop, width="stretch")
+        st.plotly_chart(prop_cache["fig_prop"], width="stretch")
 
         # --- TABELLA RIEPILOGATIVA OSSERVATI vs STIMATI ---
         st.markdown("#### Riepilogo Propagazione lungo il Bacino (Osservati vs Stimati)")
-        summary_rows = []
-        for r in prop_results:
-            if r["stato"] == "Osservato":
-                badge_st = "🟢 Osservato"
-            elif r["stato"].startswith("Osservato"):
-                badge_st = f"🔵 {r['stato']}"
-            elif r["stato"] == "Stimato":
-                badge_st = "🔶 Stimato"
-            else:
-                badge_st = "⚪ In attesa"
-
-            obs_dt_str = (
-                compute_observed_delta_t_str(r["stazione"], observed_inputs)
-                if r["stato"] == "Osservato"
-                else "—"
-            )
-
-            summary_rows.append(
-                {
-                    "Stazione": r["stazione"],
-                    "Fiume": STATION_RIVER[r["stazione"]],
-                    "Settore Bacino": r["settore"],
-                    "Stato": badge_st,
-                    "Livello Picco (m)": fmt_it(r["livello_m"]),
-                    "Orario Picco": r["orario"].strftime("%d/%m/%Y %H:%M") if r["orario"] is not None else "—",
-                    "Δt Osservato (da monte)": obs_dt_str,
-                    "Ritardo medio stimato (Δt)": fmt_dt_duration(r["delta_t_min"]),
-                    "Origine Stima / Pesi": r["stazioni_guida"],
-                }
-            )
-        df_prop_summary = pd.DataFrame(summary_rows)
         summary_col_order = [
             "Stazione",
             "Fiume",
@@ -1245,7 +1421,7 @@ with tab_prop:
             "Origine Stima / Pesi",
         ]
         st.dataframe(
-            df_prop_summary,
+            prop_cache["df_prop_summary"],
             column_order=summary_col_order,
             column_config={
                 "Stazione": st.column_config.TextColumn("Stazione", width="small"),
@@ -1261,53 +1437,20 @@ with tab_prop:
             hide_index=True,
         )
 
-        csv_prop = df_prop_summary.to_csv(sep=";", index=False).encode("utf-8-sig")
         st.download_button(
             label="⬇️ Scarica tabella propagazione (CSV)",
-            data=csv_prop,
+            data=prop_cache["csv_prop"],
             file_name="propagazione_picchi_lamone.csv",
             mime="text/csv",
         )
 
-    # --- MATRICE RELAZIONI STORICHE PEAK-TO-PEAK ---
+    # --- MATRICE RELAZIONI STORICHE PEAK-TO-PEAK (pre-calcolata in RAM) ---
     with st.expander(
         f"📊 Relazioni Storiche Peak-to-Peak calibrate ({prop_model.get('n_events', 0)} CSV, "
         f"{prop_model.get('n_waves_matched', 0)} onde abbinate)",
         expanded=False,
     ):
-        key_pairs = [
-            ("Marradi", "Strada Casale"),
-            ("Marradi", "Faenza"),
-            ("Strada Casale", "Faenza"),
-            ("Modigliana", "Rivalta RA"),
-            ("Modigliana", "Faenza"),
-            ("Modigliana", "Reda"),
-            ("Sarna", "Faenza"),
-            ("Rivalta RA", "Faenza"),
-            ("Rivalta RA", "Reda"),
-            ("Faenza", "Reda"),
-            ("Faenza", "Pieve Cesato"),
-            ("Reda", "Pieve Cesato"),
-            ("Pieve Cesato", "Mezzano"),
-        ]
-        rel_rows = []
-        rels = prop_model.get("relations", {})
-        for u, d in key_pairs:
-            r_info = rels.get(u, {}).get(d)
-            if r_info:
-                rel_rows.append(
-                    {
-                        "Monte": u,
-                        "Valle": d,
-                        "Ritardo Medio Δt": fmt_dt_duration(r_info["lag_minutes"]),
-                        "Δt (ore)": fmt_it(r_info["lag_hours"]),
-                        "Correlazione (r)": fmt_it(r_info["corr"], decimals=3),
-                        "Rapporto Mediano": fmt_it(r_info["ratio_median"]),
-                        "MAE Storico (m)": fmt_it(r_info["mae_m"]),
-                        "Onde usate": r_info["n_waves"],
-                    }
-                )
-        st.dataframe(pd.DataFrame(rel_rows), width="stretch", hide_index=True)
+        st.dataframe(rel_df_cached, width="stretch", hide_index=True)
 
 
 # ===========================================================================
@@ -1579,7 +1722,11 @@ with tab_single:
             )
 
         # --- RIQUADRI KPI AFFIANCATI ALLA TABELLA (GRIGLIA 2x2) ---
+        single_fc_cache_key = f"single_fc_cache_{active_slug}"
+        single_fc_bundle = None
+
         if obs_series is None or n_valid < MIN_VALID_POINTS:
+            st.session_state.pop(single_fc_cache_key, None)
             if n_valid == 0:
                 st.info(
                     f"Inserisci almeno **{MIN_VALID_POINTS} valori validi** (consigliati 6–12) nella tabella a sinistra "
@@ -1598,13 +1745,87 @@ with tab_single:
                     if (prop_est_for_target is not None and use_upstream_constraint)
                     else None
                 )
-                forecast_df, summary = predict_univariate_6h(
-                    bundle,
-                    target_station,
-                    obs_series,
-                    upstream_peak_target=active_upstream_target,
-                    upstream_weight=selected_upstream_weight,
+                upstream_sig = (
+                    (
+                        active_upstream_target["level_m"],
+                        active_upstream_target["time"].value if active_upstream_target.get("time") is not None else None,
+                        active_upstream_target.get("stazioni_guida"),
+                    )
+                    if active_upstream_target is not None
+                    else None
                 )
+                fc_key = (
+                    target_station,
+                    tuple((ts.value, float(val)) for ts, val in obs_series.items()),
+                    upstream_sig,
+                    selected_upstream_weight,
+                    bool(input_is_utc),
+                    bool(show_ci),
+                    bool(show_parabola),
+                    bool(show_hist_peaks),
+                )
+                cached_fc = st.session_state.get(single_fc_cache_key)
+                if cached_fc is None or cached_fc.get("key") != fc_key:
+                    forecast_df, summary = predict_univariate_6h(
+                        bundle,
+                        target_station,
+                        obs_series,
+                        upstream_peak_target=active_upstream_target,
+                        upstream_weight=selected_upstream_weight,
+                    )
+                    fig = create_univariate_figure(
+                        obs_series=obs_series,
+                        forecast_df=forecast_df,
+                        summary=summary,
+                        target_station=target_station,
+                        input_is_utc=input_is_utc,
+                        show_ci=show_ci,
+                        show_parabola=show_parabola,
+                        show_hist_peaks=show_hist_peaks,
+                        peaks_summary=peaks_summary,
+                    )
+                    is_coupled_tmp = bool(summary.get("upstream_constraint", {}).get("applied", False))
+                    tbl_dict = {
+                        "Data/Ora": forecast_df.index.strftime("%d/%m/%Y %H:%M"),
+                        "Orizzonte (min)": forecast_df["orizzonte_min"].values,
+                        "Livello Previsto (m)": [fmt_it(v) for v in forecast_df["livello_previsto_m"]],
+                        "Minimo Previsto (m)": [fmt_it(v) for v in forecast_df["banda_min_m"]],
+                        "Massimo Previsto (m)": [fmt_it(v) for v in forecast_df["banda_max_m"]],
+                        "Banda (±m)": [f"±{fmt_it(v)}" for v in forecast_df["semiampiezza_m"]],
+                    }
+                    if is_coupled_tmp and "livello_autonomo_m" in forecast_df.columns:
+                        tbl_dict["Univariato Autonomo (m)"] = [fmt_it(v) for v in forecast_df["livello_autonomo_m"]]
+                    tbl_dict["Parabola Semplice (m)"] = [fmt_it(v) for v in forecast_df["parabola_semplice_m"]]
+                    display_tbl_df = pd.DataFrame(tbl_dict)
+
+                    export_df = forecast_df.copy()
+                    export_df.index = export_df.index.strftime("%d/%m/%Y %H:%M")
+                    export_df = export_df.rename(
+                        columns={
+                            "livello_previsto_m": "Livello Previsto (m)",
+                            "livello_autonomo_m": "Univariato Autonomo (m)",
+                            "banda_min_m": "Minimo Previsto (m)",
+                            "banda_max_m": "Massimo Previsto (m)",
+                            "semiampiezza_m": "Banda (±m)",
+                            "parabola_semplice_m": "Parabola Semplice (m)",
+                            "orizzonte_min": "Orizzonte (min)",
+                        }
+                    )
+                    csv_out = export_df.to_csv(sep=";", decimal=",").encode("utf-8-sig")
+
+                    cached_fc = {
+                        "key": fc_key,
+                        "forecast_df": forecast_df,
+                        "summary": summary,
+                        "fig": fig,
+                        "display_tbl_df": display_tbl_df,
+                        "csv_out": csv_out,
+                    }
+                    st.session_state[single_fc_cache_key] = cached_fc
+
+                single_fc_bundle = cached_fc
+                forecast_df = cached_fc["forecast_df"]
+                summary = cached_fc["summary"]
 
                 up_info = summary.get("upstream_constraint", {})
                 is_coupled = bool(up_info.get("applied", False))
@@ -1661,61 +1882,23 @@ with tab_single:
                 st.error(f"Impossibile calcolare la previsione: {forecast_err}")
 
     # --- GRAFICO A TUTTA LARGHEZZA SOTTO TABELLA E RIQUADRI ---
-    if forecast_df is not None and summary is not None and forecast_err is None:
-        is_coupled = bool(summary.get("upstream_constraint", {}).get("applied", False))
+    if single_fc_bundle is not None and forecast_err is None:
+        summary = single_fc_bundle["summary"]
         st.divider()
-        fig = create_univariate_figure(
-            obs_series=obs_series,
-            forecast_df=forecast_df,
-            summary=summary,
-            target_station=target_station,
-            input_is_utc=input_is_utc,
-            show_ci=show_ci,
-            show_parabola=show_parabola,
-            show_hist_peaks=show_hist_peaks,
-            peaks_summary=peaks_summary,
-        )
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(single_fc_bundle["fig"], width="stretch")
 
         with st.expander("📋 Tabella numerica della previsione a 6 ore (24 passi da 15 minuti)", expanded=False):
-            tbl_dict = {
-                "Data/Ora": forecast_df.index.strftime("%d/%m/%Y %H:%M"),
-                "Orizzonte (min)": forecast_df["orizzonte_min"].values,
-                "Livello Previsto (m)": [fmt_it(v) for v in forecast_df["livello_previsto_m"]],
-                "Minimo Previsto (m)": [fmt_it(v) for v in forecast_df["banda_min_m"]],
-                "Massimo Previsto (m)": [fmt_it(v) for v in forecast_df["banda_max_m"]],
-                "Banda (±m)": [f"±{fmt_it(v)}" for v in forecast_df["semiampiezza_m"]],
-            }
-            if is_coupled and "livello_autonomo_m" in forecast_df.columns:
-                tbl_dict["Univariato Autonomo (m)"] = [fmt_it(v) for v in forecast_df["livello_autonomo_m"]]
-            tbl_dict["Parabola Semplice (m)"] = [fmt_it(v) for v in forecast_df["parabola_semplice_m"]]
-
-            st.dataframe(pd.DataFrame(tbl_dict), width="stretch", hide_index=True)
-
-            export_df = forecast_df.copy()
-            export_df.index = export_df.index.strftime("%d/%m/%Y %H:%M")
-            export_df = export_df.rename(
-                columns={
-                    "livello_previsto_m": "Livello Previsto (m)",
-                    "livello_autonomo_m": "Univariato Autonomo (m)",
-                    "banda_min_m": "Minimo Previsto (m)",
-                    "banda_max_m": "Massimo Previsto (m)",
-                    "semiampiezza_m": "Banda (±m)",
-                    "parabola_semplice_m": "Parabola Semplice (m)",
-                    "orizzonte_min": "Orizzonte (min)",
-                }
-            )
-            csv_out = export_df.to_csv(sep=";", decimal=",").encode("utf-8-sig")
+            st.dataframe(single_fc_bundle["display_tbl_df"], width="stretch", hide_index=True)
             st.download_button(
                 label="⬇️ Scarica previsione 6h (CSV formato italiano)",
-                data=csv_out,
+                data=single_fc_bundle["csv_out"],
                 file_name=f"previsione_{target_station.lower().replace(' ', '_')}_{summary['last_obs_time'].strftime('%Y%m%d_%H%M')}.csv",
                 mime="text/csv",
             )
 
 
 # ===========================================================================
-# SCHEDA 3: CALIBRAZIONE MODELLO (CSV STORICI — SOLA LETTURA)
+# SCHEDA 3: CALIBRAZIONE MODELLO (CSV STORICI — SOLA LETTURA, PRE-CALCOLATA IN RAM)
 # ===========================================================================
 with tab_calib:
     st.subheader(f"🧪 Calibrazione sui {len(loaded_event_names)} CSV Storici Arpae-SIMC")
@@ -1725,20 +1908,8 @@ with tab_calib:
     )
 
     st.markdown("### 1. Onde Storiche Peak-to-Peak Estratte (Scheda 1)")
-    wave_rows = []
-    for w in prop_model.get("waves", []):
-        row = {"Onda / Evento": w["onda"]}
-        for st_name in ORDERED_STATIONS:
-            pk = w["peaks"].get(st_name)
-            if pk:
-                t_hhmm = pk["time_utc"][11:]
-                flag = " *" if pk.get("truncated") else ""
-                row[st_name] = f"{fmt_it(pk['level_m'])} m ({t_hhmm}){flag}"
-            else:
-                row[st_name] = "—"
-        wave_rows.append(row)
-    if wave_rows:
-        st.dataframe(pd.DataFrame(wave_rows), width="stretch", hide_index=True)
+    if not wave_df_cached.empty:
+        st.dataframe(wave_df_cached, width="stretch", hide_index=True)
         st.caption("Nota: `*` indica misura interrotta da blackout sensore (esclusa dal calcolo di Δt e regressione).")
 
     st.divider()
@@ -1754,22 +1925,6 @@ with tab_calib:
         c3.metric("LOEO RMSE (+2h)", f"{fmt_it(m_st['rmse_2h'])} m", "Banda: ±0,25 m")
         c4.metric("LOEO RMSE (+6h)", f"{fmt_it(m_st['rmse_6h'])} m", "Banda: ±0,45 m")
 
-        rows = m_st.get("calibration_tests", [])
-        if rows:
-            df_cal = pd.DataFrame(
-                [
-                    {
-                        "Evento": r["evento"],
-                        "Finestra": r["finestra"],
-                        "Picco Reale (m)": fmt_it(r["picco_reale_m"]),
-                        "Picco Previsto (m)": fmt_it(r["picco_previsto_m"]),
-                        "Errore (cm)": f"{r['errore_cm']:+d} cm",
-                        "Parabola Semplice (m)": fmt_it(r["parabola_semplice_m"]),
-                        "Correzione Picco": f"{fmt_it(r['delta_vs_parabola_m'], signed=True)} m",
-                        "Correzione Ritardo": f"{r['ritardo_vs_parabola_min']:+d} min",
-                        "Banda (m)": f"{fmt_it(r['banda_min_m'])} – {fmt_it(r['banda_max_m'])}",
-                    }
-                    for r in rows
-                ]
-            )
+        df_cal = calib_tables_cached.get(st_name)
+        if df_cal is not None and not df_cal.empty:
             st.dataframe(df_cal, width="stretch", hide_index=True)

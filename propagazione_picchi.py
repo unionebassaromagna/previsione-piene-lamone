@@ -319,9 +319,13 @@ def build_propagation_model(
     return payload
 
 
-def load_propagation_model(base_dir: Path = BASE_DIR) -> dict:
+def load_propagation_model(
+    base_dir: Path = BASE_DIR,
+    events_dfs: Optional[Dict[str, pd.DataFrame]] = None,
+    csv_signature: Optional[str] = None,
+) -> dict:
     """Carica il modello di propagazione Peak-to-Peak, rigenerandolo se i CSV sono cambiati."""
-    current_sig = get_csv_signature(base_dir)
+    current_sig = csv_signature if csv_signature is not None else get_csv_signature(base_dir)
     if PROPAGATION_CACHE_PATH.exists():
         try:
             data = json.loads(PROPAGATION_CACHE_PATH.read_text(encoding="utf-8"))
@@ -329,7 +333,7 @@ def load_propagation_model(base_dir: Path = BASE_DIR) -> dict:
                 return data
         except Exception:
             pass
-    return build_propagation_model(base_dir=base_dir)
+    return build_propagation_model(events_dfs=events_dfs, base_dir=base_dir)
 
 
 def parse_peak_time_input(raw_str: str, ref_date: Optional[pd.Timestamp] = None) -> Tuple[Optional[pd.Timestamp], bool]:

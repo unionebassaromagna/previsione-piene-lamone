@@ -270,11 +270,12 @@ def _smooth_deltas(deltas: np.ndarray) -> np.ndarray:
 def train_and_evaluate(
     events_dfs: Optional[Dict[str, pd.DataFrame]] = None,
     base_dir: Path = BASE_DIR,
+    cleaning_report: Optional[Dict[str, Dict[str, dict]]] = None,
 ) -> Tuple[dict, dict]:
     """
     Carica dinamicamente tutti i CSV storici Arpae-SIMC presenti nella cartella,
     aggiorna l'analisi (`analisi_risultati.json`, `dati_puliti_lamone.csv`),
-    addestra i modelli univariati (Reda e Pieve Cesato), valuta in LOEO-CV e
+    addestra i modelli univariati (Reda, Pieve Cesato e Mezzano), valuta in LOEO-CV e
     verifica la correzione di picco (+~0,50 m) e ritardo (+~1h / 4 step).
     """
     discovered_files = discover_arpae_csv_files(base_dir)
@@ -282,8 +283,9 @@ def train_and_evaluate(
 
     if events_dfs is None:
         events_dfs, cleaning_report = load_all_events(base_dir)
+    if cleaning_report is not None or not (base_dir / "analisi_risultati.json").exists():
         analysis = analyze_events(events_dfs)
-        save_outputs(events_dfs, cleaning_report, analysis, base_dir)
+        save_outputs(events_dfs, cleaning_report or {}, analysis, base_dir)
 
     bundle: dict = {
         "schema_version": 7,
@@ -436,16 +438,25 @@ def train_and_evaluate(
     return bundle, metrics_report
 
 
-def load_model_bundle(path: Path = MODEL_PATH, base_dir: Path = BASE_DIR) -> dict:
+def load_model_bundle(
+    path: Path = MODEL_PATH,
+    base_dir: Path = BASE_DIR,
+    events_dfs: Optional[Dict[str, pd.DataFrame]] = None,
+    cleaning_report: Optional[Dict[str, Dict[str, dict]]] = None,
+    csv_signature: Optional[str] = None,
+) -> dict:
     """
     Carica il modello univariato; riaddestra AUTOMATICAMENTE se:
     - il file del modello non esiste
-    - lo schema è obsoleto (< 6)
+    - lo schema è obsoleto (< 7)
     - sono stati aggiunti/modificati file CSV nella cartella (controllo dinamico via glob)
+    Se `events_dfs` è già stato letto e pulito in cache, lo riutilizza senza rileggere i CSV.
     """
-    current_sig = get_csv_signature(base_dir)
+    current_sig = csv_signature if csv_signature is not None else get_csv_signature(base_dir)
     if not path.exists():
-        bundle, _ = train_and_evaluate(base_dir=base_dir)
+        bundle, _ = train_and_evaluate(
+            events_dfs=events_dfs, base_dir=base_dir, cleaning_report=cleaning_report
+        )
         return bundle
     bundle = joblib.load(path)
     if (
@@ -454,7 +465,9 @@ def load_model_bundle(path: Path = MODEL_PATH, base_dir: Path = BASE_DIR) -> dic
         or bundle.get("csv_signature") != current_sig
         or not all(t in bundle.get("targets", {}) for t in TARGET_STATIONS)
     ):
-        bundle, _ = train_and_evaluate(base_dir=base_dir)
+        bundle, _ = train_and_evaluate(
+            events_dfs=events_dfs, base_dir=base_dir, cleaning_report=cleaning_report
+        )
     return bundle
 
 

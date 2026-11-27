@@ -121,8 +121,8 @@ def _infer_event_label(filepath: Path, df_event: pd.DataFrame, existing_labels: 
     return fallback
 
 
-# Retrocompatibilità: elenco dinamico dei file CSV rilevati nella cartella
-EVENT_FILES: Dict[str, str] = {p.stem: p.name for p in discover_arpae_csv_files(BASE_DIR)}
+# Retrocompatibilità: popolato su richiesta (nessuna lettura disco a tempo di import)
+EVENT_FILES: Dict[str, str] = {}
 
 
 def _read_csv_rows(filepath: Path) -> List[List[str]]:
