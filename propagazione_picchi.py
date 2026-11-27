@@ -313,8 +313,11 @@ def build_propagation_model(
         "relations": relations,
     }
 
-    with open(PROPAGATION_CACHE_PATH, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
+    try:
+        with open(base_dir / PROPAGATION_CACHE_PATH.name, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+    except OSError:
+        pass
 
     return payload
 
@@ -326,9 +329,10 @@ def load_propagation_model(
 ) -> dict:
     """Carica il modello di propagazione Peak-to-Peak, rigenerandolo se i CSV sono cambiati."""
     current_sig = csv_signature if csv_signature is not None else get_csv_signature(base_dir)
-    if PROPAGATION_CACHE_PATH.exists():
+    cache_path = base_dir / PROPAGATION_CACHE_PATH.name
+    if cache_path.exists():
         try:
-            data = json.loads(PROPAGATION_CACHE_PATH.read_text(encoding="utf-8"))
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
             if data.get("schema_version", 0) >= 1 and data.get("csv_signature") == current_sig:
                 return data
         except Exception:

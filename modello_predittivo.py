@@ -283,9 +283,12 @@ def train_and_evaluate(
 
     if events_dfs is None:
         events_dfs, cleaning_report = load_all_events(base_dir)
+    analysis = analyze_events(events_dfs)
     if cleaning_report is not None or not (base_dir / "analisi_risultati.json").exists():
-        analysis = analyze_events(events_dfs)
-        save_outputs(events_dfs, cleaning_report or {}, analysis, base_dir)
+        try:
+            save_outputs(events_dfs, cleaning_report or {}, analysis, base_dir)
+        except OSError:
+            pass
 
     bundle: dict = {
         "schema_version": 7,
@@ -431,9 +434,15 @@ def train_and_evaluate(
             "calibration_tests": calibration_rows,
         }
 
-    joblib.dump(bundle, MODEL_PATH, compress=3)
-    with open(METRICS_PATH, "w", encoding="utf-8") as f:
-        json.dump(metrics_report, f, indent=2, ensure_ascii=False)
+    bundle["metrics_report"] = metrics_report
+    bundle["peaks_summary"] = analysis.get("peaks_summary", {})
+
+    try:
+        joblib.dump(bundle, base_dir / MODEL_PATH.name, compress=3)
+        with open(base_dir / METRICS_PATH.name, "w", encoding="utf-8") as f:
+            json.dump(metrics_report, f, indent=2, ensure_ascii=False)
+    except OSError:
+        pass
 
     return bundle, metrics_report
 
@@ -446,21 +455,25 @@ def load_model_bundle(
     csv_signature: Optional[str] = None,
 ) -> dict:
     """
-    Carica il modello univariato; riaddestra AUTOMATICAMENTE se:
-    - il file del modello non esiste
+    Carica il modello univariato; riaddestra AUTOMATICAMENTE dai CSV se:
+    - il file .joblib del modello non esiste (es. su Streamlit Cloud dopo git clone)
+    - il file .joblib è corrotto o incompatibile tra versioni di scikit-learn/Python
     - lo schema è obsoleto (< 7)
     - sono stati aggiunti/modificati file CSV nella cartella (controllo dinamico via glob)
     Se `events_dfs` è già stato letto e pulito in cache, lo riutilizza senza rileggere i CSV.
     """
     current_sig = csv_signature if csv_signature is not None else get_csv_signature(base_dir)
-    if not path.exists():
-        bundle, _ = train_and_evaluate(
-            events_dfs=events_dfs, base_dir=base_dir, cleaning_report=cleaning_report
-        )
-        return bundle
-    bundle = joblib.load(path)
+    bundle = None
+    if path.exists():
+        try:
+            bundle = joblib.load(path)
+        except Exception:
+            bundle = None
+
     if (
-        bundle.get("schema_version", 0) < 7
+        bundle is None
+        or not isinstance(bundle, dict)
+        or bundle.get("schema_version", 0) < 7
         or not bundle.get("univariate", False)
         or bundle.get("csv_signature") != current_sig
         or not all(t in bundle.get("targets", {}) for t in TARGET_STATIONS)

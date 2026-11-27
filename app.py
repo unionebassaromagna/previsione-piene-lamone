@@ -195,6 +195,7 @@ require_authentication()
 # ---------------------------------------------------------------------------
 # Lazy Loading: librerie scientifiche e moduli di calcolo caricati SOLO dopo il login
 # ---------------------------------------------------------------------------
+import inspect
 import json
 import re
 from zoneinfo import ZoneInfo
@@ -327,26 +328,39 @@ def get_calibrated_app_resources(csv_signature: str) -> dict:
     if need_csv_load:
         events_dfs, cleaning_report = load_and_clean_csv_events_cached(csv_signature)
 
-    bundle = load_model_bundle(
+    def _call_compat(fn, *args, **optional_kwargs):
+        """Passa solo i keyword argument supportati dalla firma di `fn` (evita TypeError tra versioni)."""
+        sig_params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+        filtered_kw = (
+            optional_kwargs
+            if has_var_kw
+            else {k: v for k, v in optional_kwargs.items() if k in sig_params}
+        )
+        return fn(*args, **filtered_kw)
+
+    bundle = _call_compat(
+        load_model_bundle,
         MODEL_PATH,
         BASE_DIR,
         events_dfs=events_dfs,
         cleaning_report=cleaning_report,
         csv_signature=csv_signature,
     )
-    prop_model = load_propagation_model(
+    prop_model = _call_compat(
+        load_propagation_model,
         BASE_DIR,
         events_dfs=events_dfs,
         csv_signature=csv_signature,
     )
 
-    metrics_data = (
+    metrics_data = bundle.get("metrics_report") or (
         json.loads(METRICS_PATH.read_text(encoding="utf-8"))
         if METRICS_PATH.exists()
         else {}
     )
     analysis_path = BASE_DIR / "analisi_risultati.json"
-    peaks_summary = (
+    peaks_summary = bundle.get("peaks_summary") or (
         json.loads(analysis_path.read_text(encoding="utf-8")).get("peaks_summary", {})
         if analysis_path.exists()
         else {}
