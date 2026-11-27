@@ -477,8 +477,44 @@ STATION_RIVER: Dict[str, str] = {
     m[0]: ("Marzeno" if m[2] == "Marzeno" else "Lamone")
     for m in BASIN_STATIONS_META
 }
+# Soglie idrometriche ufficiali Arpae Emilia-Romagna [Soglia 1, Soglia 2, Soglia 3] in metri
+ARPAE_ALERT_THRESHOLDS: Dict[str, Tuple[float, float, float]] = {
+    "Marradi": (1.00, 1.40, 2.00),
+    "Strada Casale": (1.00, 1.40, 2.00),
+    "Sarna": (2.00, 3.50, 4.50),
+    "Modigliana": (0.70, 1.00, 2.00),
+    "Rivalta RA": (2.50, 4.00, 5.00),
+    "Faenza": (3.50, 4.50, 6.00),
+    "Reda": (5.00, 7.00, 9.00),
+    "Pieve Cesato": (4.50, 6.50, 8.00),
+    "Mezzano": (4.50, 6.00, 7.50),
+}
 _LAMONE_UPSTREAM_CHAIN: List[str] = ["Sarna", "Strada Casale", "Marradi"]
 _MARZENO_UPSTREAM_CHAIN: List[str] = ["Rivalta RA", "Modigliana"]
+
+
+def format_threshold_status(station: str, level_m: Optional[float]) -> str:
+    """
+    Calcola stato e scarto rispetto alle soglie idrometriche ufficiali Arpae:
+    - < Soglia 1: 🟢 -X,XX m da Soglia 1
+    - [Soglia 1, Soglia 2): 🟡 +X,XX m (Soglia 1)
+    - [Soglia 2, Soglia 3): 🟠 +X,XX m (Soglia 2)
+    - >= Soglia 3: 🔴 +X,XX m (Soglia 3)
+    """
+    if level_m is None or station not in ARPAE_ALERT_THRESHOLDS:
+        return "—"
+    s1, s2, s3 = ARPAE_ALERT_THRESHOLDS[station]
+    lvl = float(level_m)
+    if lvl < s1:
+        diff = lvl - s1
+        if abs(diff) < 0.005:
+            return "🟢 Sotto Soglia 1"
+        return f"🟢 {fmt_it(diff, signed=True)} m da Soglia 1"
+    if lvl < s2:
+        return f"🟡 {fmt_it(lvl - s1, signed=True)} m (Soglia 1)"
+    if lvl < s3:
+        return f"🟠 {fmt_it(lvl - s2, signed=True)} m (Soglia 2)"
+    return f"🔴 {fmt_it(lvl - s3, signed=True)} m (Soglia 3)"
 
 
 def fmt_signed_dt_duration(minutes: Optional[int]) -> str:
@@ -899,8 +935,9 @@ def create_univariate_figure(
     input_is_utc: bool,
     show_ci: bool,
     show_parabola: bool,
-    show_hist_peaks: bool,
-    peaks_summary: dict,
+    show_hist_peaks: bool = False,
+    peaks_summary: Optional[dict] = None,
+    show_alert_thresholds: bool = True,
 ) -> go.Figure:
     fig = go.Figure()
 
@@ -1150,6 +1187,25 @@ def create_univariate_figure(
                     annotation_font=dict(size=10, color=c_hex),
                 )
 
+    if show_alert_thresholds and target_station in ARPAE_ALERT_THRESHOLDS:
+        s1, s2, s3 = ARPAE_ALERT_THRESHOLDS[target_station]
+        alert_specs = [
+            ("Soglia 1", s1, "#F1C40F", "#9A7D0A", "🟡"),
+            ("Soglia 2", s2, "#E67E22", "#BA4A00", "🟠"),
+            ("Soglia 3", s3, "#E74C3C", "#B03A2E", "🔴"),
+        ]
+        for lbl, val_s, line_col, txt_col, dot in alert_specs:
+            fig.add_hline(
+                y=val_s,
+                line_dash="dash",
+                line_width=2.0,
+                line_color=line_col,
+                opacity=0.92,
+                annotation_text=f"<b>{dot} {lbl}: {fmt_it(val_s)} m</b>",
+                annotation_position="top right",
+                annotation_font=dict(size=10.5, color=txt_col),
+            )
+
     title_suffix = (
         f" (Fusione Monte {fc_w_pct}% / Locale {100 - fc_w_pct}%)"
         if is_coupled
@@ -1387,6 +1443,7 @@ with tab_prop:
                     else "—"
                 )
 
+                s1_val, s2_val, s3_val = ARPAE_ALERT_THRESHOLDS.get(r["stazione"], (None, None, None))
                 summary_rows.append(
                     {
                         "Stazione": r["stazione"],
@@ -1394,6 +1451,10 @@ with tab_prop:
                         "Settore Bacino": r["settore"],
                         "Stato": badge_st,
                         "Livello Picco (m)": fmt_it(r["livello_m"]),
+                        "Stato / Scarto Soglia": format_threshold_status(r["stazione"], r["livello_m"]),
+                        "🟡 Soglia 1 (m)": fmt_it(s1_val),
+                        "🟠 Soglia 2 (m)": fmt_it(s2_val),
+                        "🔴 Soglia 3 (m)": fmt_it(s3_val),
                         "Orario Picco": r["orario"].strftime("%d/%m/%Y %H:%M") if r["orario"] is not None else "—",
                         "Δt Osservato (da monte)": obs_dt_str,
                         "Ritardo medio stimato (Δt)": fmt_dt_duration(r["delta_t_min"]),
@@ -1423,17 +1484,34 @@ with tab_prop:
         st.plotly_chart(prop_cache["fig_prop"], width="stretch")
 
         # --- TABELLA RIEPILOGATIVA OSSERVATI vs STIMATI ---
-        st.markdown("#### Riepilogo Propagazione lungo il Bacino (Osservati vs Stimati)")
+        sum_hdr_l, sum_hdr_r = st.columns([3.2, 1.3], vertical_alignment="center")
+        with sum_hdr_l:
+            st.markdown("#### Riepilogo Propagazione lungo il Bacino (Osservati vs Stimati)")
+        with sum_hdr_r:
+            show_threshold_cols = st.toggle(
+                "Mostra valori Soglie 1-2-3",
+                value=False,
+                key="prop_show_threshold_cols",
+            )
+
         summary_col_order = [
             "Stazione",
             "Fiume",
             "Stato",
             "Livello Picco (m)",
-            "Orario Picco",
-            "Δt Osservato (da monte)",
-            "Ritardo medio stimato (Δt)",
-            "Origine Stima / Pesi",
+            "Stato / Scarto Soglia",
         ]
+        if show_threshold_cols:
+            summary_col_order.extend(["🟡 Soglia 1 (m)", "🟠 Soglia 2 (m)", "🔴 Soglia 3 (m)"])
+        summary_col_order.extend(
+            [
+                "Orario Picco",
+                "Δt Osservato (da monte)",
+                "Ritardo medio stimato (Δt)",
+                "Origine Stima / Pesi",
+            ]
+        )
+
         st.dataframe(
             prop_cache["df_prop_summary"],
             column_order=summary_col_order,
@@ -1442,6 +1520,10 @@ with tab_prop:
                 "Fiume": st.column_config.TextColumn("Fiume", width="small"),
                 "Stato": st.column_config.TextColumn("Stato", width="small"),
                 "Livello Picco (m)": st.column_config.TextColumn("Livello (m)", width="small"),
+                "Stato / Scarto Soglia": st.column_config.TextColumn("Stato / Scarto Soglia", width="medium"),
+                "🟡 Soglia 1 (m)": st.column_config.TextColumn("🟡 Soglia 1 (m)", width="small"),
+                "🟠 Soglia 2 (m)": st.column_config.TextColumn("🟠 Soglia 2 (m)", width="small"),
+                "🔴 Soglia 3 (m)": st.column_config.TextColumn("🔴 Soglia 3 (m)", width="small"),
                 "Orario Picco": st.column_config.TextColumn("Orario Picco", width="medium"),
                 "Δt Osservato (da monte)": st.column_config.TextColumn("Δt Osservato (da monte)", width="large"),
                 "Ritardo medio stimato (Δt)": st.column_config.TextColumn("Δt Stimato", width="small"),
@@ -1501,7 +1583,7 @@ with tab_single:
                 key="single_n_quarters",
             )
 
-        opt_c1, opt_c2, opt_c3, opt_c4 = st.columns(4)
+        opt_c1, opt_c2, opt_c3, opt_c4, opt_c5 = st.columns(5)
         with opt_c1:
             show_ci = st.checkbox(
                 "Banda di confidenza (±0,25→±0,45 m)",
@@ -1517,12 +1599,18 @@ with tab_single:
         with opt_c3:
             show_hist_peaks = st.checkbox(
                 f"Picchi storici ({len(loaded_event_names)} eventi)",
-                value=True,
+                value=False,
                 key="opt_show_hist_peaks",
             )
         with opt_c4:
+            show_alert_thresholds = st.checkbox(
+                "Mostra Soglie di Allerta",
+                value=True,
+                key="opt_show_alert_thresholds",
+            )
+        with opt_c5:
             input_is_utc = st.checkbox(
-                "Orari inseriti in UTC (mostra ora locale)",
+                "Orari in UTC (mostra ora locale)",
                 value=False,
                 key="opt_input_is_utc",
             )
@@ -1777,6 +1865,7 @@ with tab_single:
                     bool(show_ci),
                     bool(show_parabola),
                     bool(show_hist_peaks),
+                    bool(show_alert_thresholds),
                 )
                 cached_fc = st.session_state.get(single_fc_cache_key)
                 if cached_fc is None or cached_fc.get("key") != fc_key:
@@ -1797,6 +1886,7 @@ with tab_single:
                         show_parabola=show_parabola,
                         show_hist_peaks=show_hist_peaks,
                         peaks_summary=peaks_summary,
+                        show_alert_thresholds=show_alert_thresholds,
                     )
                     is_coupled_tmp = bool(summary.get("upstream_constraint", {}).get("applied", False))
                     tbl_dict = {
