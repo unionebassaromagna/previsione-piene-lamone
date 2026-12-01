@@ -25,6 +25,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import nnls
 from scipy.signal import find_peaks
 
 from analisi_dati import (
@@ -67,6 +68,78 @@ DOWNSTREAM_MAP: Dict[str, List[str]] = {
     "Pieve Cesato": ["Mezzano"],
     "Mezzano": [],
 }
+
+# Tratti elementari adiacenti dell'albero idrografico Lamone-Marzeno (per tempi di propagazione additivi)
+ELEMENTARY_REACHES: List[Tuple[str, str]] = [
+    ("Marradi", "Strada Casale"),
+    ("Strada Casale", "Sarna"),
+    ("Sarna", "Faenza"),
+    ("Modigliana", "Rivalta RA"),
+    ("Rivalta RA", "Faenza"),
+    ("Faenza", "Reda"),
+    ("Reda", "Pieve Cesato"),
+    ("Pieve Cesato", "Mezzano"),
+]
+
+# Mappa padre -> figlio unico sull'albero idrografico per decomporre ogni percorso u -> d in tratti elementari
+_NEXT_HOP: Dict[str, str] = {u: v for u, v in ELEMENTARY_REACHES}
+_REACH_INDEX: Dict[Tuple[str, str], int] = {edge: i for i, edge in enumerate(ELEMENTARY_REACHES)}
+
+
+def _path_reach_indices(u: str, d: str) -> List[int]:
+    """Restituisce gli indici dei tratti elementari lungo l'unico percorso causale u -> d."""
+    idxs: List[int] = []
+    cur = u
+    visited = {cur}
+    while cur != d:
+        nxt = _NEXT_HOP.get(cur)
+        if nxt is None or nxt in visited:
+            return []
+        idxs.append(_REACH_INDEX[(cur, nxt)])
+        visited.add(nxt)
+        cur = nxt
+    return idxs
+
+
+def _fit_additive_reach_lags(relations: Dict[str, Dict[str, dict]]) -> Dict[Tuple[str, str], int]:
+    """
+    Rende i tempi di propagazione strettamente additivi sull'intero albero Lamone-Marzeno
+    risolvendo un problema NNLS pesato sugli 8 tratti elementari e arrotondando a passi di 5 min.
+    """
+    n_reaches = len(ELEMENTARY_REACHES)
+    rows_A: List[np.ndarray] = []
+    rows_b: List[float] = []
+
+    for u in ORDERED_STATIONS:
+        for d in DOWNSTREAM_MAP.get(u, []):
+            rel = relations.get(u, {}).get(d)
+            if not rel:
+                continue
+            p_idxs = _path_reach_indices(u, d)
+            if not p_idxs:
+                continue
+            n_w = max(1, int(rel.get("n_waves", 1)))
+            n_hops = len(p_idxs)
+            # Privilegia i tratti diretti e le coppie con più onde osservate
+            w_row = np.sqrt(float(n_w)) / (1.0 + 0.35 * (n_hops - 1))
+            vec = np.zeros(n_reaches, dtype=float)
+            vec[p_idxs] = w_row
+            rows_A.append(vec)
+            rows_b.append(w_row * float(rel["lag_minutes"]))
+
+    if not rows_A:
+        return {edge: 60 for edge in ELEMENTARY_REACHES}
+
+    A_mat = np.vstack(rows_A)
+    b_vec = np.array(rows_b, dtype=float)
+    sol, _ = nnls(A_mat, b_vec)
+
+    reach_mins: Dict[Tuple[str, str], int] = {}
+    for idx, edge in enumerate(ELEMENTARY_REACHES):
+        m_val = int(round(max(15.0, float(sol[idx])) / 5.0) * 5)
+        reach_mins[edge] = m_val
+    return reach_mins
+
 
 # Finestre causali di ricerca del picco rispetto al picco di riferimento a Reda (ore: [min_offset, max_offset])
 CAUSAL_WINDOW_REL_REDA_H: Dict[str, Tuple[float, float]] = {
@@ -294,6 +367,16 @@ def build_propagation_model(
                 "mae_m": mae_m,
             }
 
+    # Rende tutti i tempi di propagazione strettamente additivi lungo i rami Lamone e Marzeno
+    reach_lag_mins = _fit_additive_reach_lags(relations)
+    for u in ORDERED_STATIONS:
+        for d in DOWNSTREAM_MAP.get(u, []):
+            p_idxs = _path_reach_indices(u, d)
+            if p_idxs and d in relations.get(u, {}):
+                total_min = sum(reach_lag_mins[ELEMENTARY_REACHES[i]] for i in p_idxs)
+                relations[u][d]["lag_minutes"] = int(total_min)
+                relations[u][d]["lag_hours"] = round(total_min / 60.0, 2)
+
     # Picchi principali storici per evento (per visualizzazione riepilogativa)
     main_peaks_by_event: Dict[str, Dict[str, dict]] = {}
     for w in waves:
@@ -301,13 +384,14 @@ def build_propagation_model(
             main_peaks_by_event[w["evento"]] = w["peaks"]
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "csv_signature": csv_sig,
         "event_files": [p.name for p in discovered],
         "event_names": list(events_dfs.keys()),
         "n_events": len(events_dfs),
         "n_waves_matched": len(waves),
         "stations_order": ORDERED_STATIONS,
+        "reach_lag_minutes": {f"{u} -> {v}": m for (u, v), m in reach_lag_mins.items()},
         "waves": waves,
         "main_peaks_by_event": main_peaks_by_event,
         "relations": relations,
@@ -333,7 +417,7 @@ def load_propagation_model(
     if cache_path.exists():
         try:
             data = json.loads(cache_path.read_text(encoding="utf-8"))
-            if data.get("schema_version", 0) >= 1 and data.get("csv_signature") == current_sig:
+            if data.get("schema_version", 0) >= 2 and data.get("csv_signature") == current_sig:
                 return data
         except Exception:
             pass

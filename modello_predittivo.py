@@ -1,21 +1,22 @@
 """
 modello_predittivo.py
-Motore di calcolo UNIVARIATO a 6 ore (24 passi da 15 minuti) per la previsione
-del livello idrometrico e del picco di piena sul fiume Lamone (Reda e Pieve Cesato).
+Motore di calcolo UNIVARIATO a 10 ore (40 passi da 15 minuti) per la previsione
+del livello idrometrico e del picco di piena sul fiume Lamone (Reda, Pieve Cesato, Mezzano).
 
 Caratteristiche:
 - Input rigorosamente UNIVARIATO: utilizza ESCLUSIVAMENTE i valori recenti
-  (minimo 6-8 valori, ultime 2-3 ore a passo 15 min) della singola stazione selezionata.
-  Nessuna dipendenza da stazioni di monte in fase di previsione.
-- Architettura ibrida univariata:
-  1. Estrapolazione polinomiale smorzata con inerzia maggiorata sulla velocità di salita
-     (derivata prima dH/dt), calibrata per posticipare il picco di ~1 ora (4 step) e
-     incrementarlo di ~0,50 m rispetto a una semplice estrapolazione parabolica smorzata.
-  2. Modello autoregressivo non lineare (NAR Ridge) addestrato unicamente sulle serie
-     storiche della singola stazione nei 3 CSV Arpae-SIMC (Settembre 2024, Marzo 2025,
-     Dicembre 2025) con effetto di laminazione golenale ai livelli elevati.
-- Banda di confidenza stretta e leggibile: da ±0,08 m (+15m) a ±0,25 m (+2 ore)
-  fino a ±0,45 m (+6 ore).
+  (minimo 4 valori, consigliati 6-12 a passo 15 min) della singola stazione selezionata.
+  Nessuna dipendenza da stazioni di monte in fase di previsione autonoma.
+- Architettura ibrida univariata (Residual Ridge + inerzia adattiva alla fase dell'onda):
+  1. Cinematica locale con curvatura regolarizzata (Tikhonov) e raccordo fluido
+     lineare -> quadratico tra 4 e 8 misure (nessun salto aggiungendo righe).
+  2. Estrapolazione fisica con gate di prossimità al colmo (crest_gate) e accoppiamento
+     velocità-orizzonte: mantiene inerzia sostenuta sulle rampe di salita e la spegne
+     progressivamente quando l'onda frena vicino al picco (a0 < 0).
+  3. Correzione residua Ridge con feature relative/limitate e z-score clipping [-3, +3]
+     addestrata sulle serie storiche Arpae-SIMC della singola stazione.
+- Banda di confidenza progressiva e leggibile: da ±0,08 m (+15m) a ±0,25 m (+2 ore),
+  ±0,45 m (+6 ore) fino a ±0,65 m (+10 ore).
 """
 
 from __future__ import annotations
@@ -45,61 +46,64 @@ MODEL_PATH = BASE_DIR / "modelli_lamone_univariato.joblib"
 METRICS_PATH = BASE_DIR / "metriche_univariato.json"
 
 STEP_MINUTES = 15
-HORIZON_HOURS = 6
-HORIZON_STEPS = HORIZON_HOURS * 4  # 24 passi da 15 minuti
+HORIZON_HOURS = 10
+HORIZON_STEPS = HORIZON_HOURS * 4  # 40 passi da 15 minuti
 HORIZONS: List[int] = list(range(1, HORIZON_STEPS + 1))
 DT_HOURS = np.arange(1, HORIZON_STEPS + 1, dtype=float) * (STEP_MINUTES / 60.0)
 
-# Parametri fisici dell'inerzia calibrati sui colmi reali dei 3 CSV di Reda e Pieve Cesato
-# Garantisce ~+0,50 m di picco e ~+1 ora (4 step) di ritardo rispetto alla parabola smorzata semplice
+# Parametri fisici dell'inerzia e correzione residua calibrati sui 4 eventi storici del Fiume Lamone
 STATION_INERTIA_PARAMS: Dict[str, dict] = {
     "Pieve Cesato": {
         "tau_v": 2.80,
-        "delay_h": 0.90,
-        "c_close": 0.46,
-        "lift_m": 0.36,
+        "delay_h": 0.65,
+        "c_close": 0.58,
+        "lift_m": 0.24,
         "floodplain_start_m": 8.8,
-        "floodplain_damp": 0.24,
-        "blend_kin": 0.52,
-        "alpha": 55.0,
+        "floodplain_damp": 0.36,
+        "res_weight": 0.70,
+        "z_clip": 3.0,
+        "alpha": 80.0,
     },
     "Reda": {
         "tau_v": 2.85,
-        "delay_h": 0.95,
-        "c_close": 0.44,
-        "lift_m": 0.38,
+        "delay_h": 0.68,
+        "c_close": 0.55,
+        "lift_m": 0.25,
         "floodplain_start_m": 8.6,
-        "floodplain_damp": 0.22,
-        "blend_kin": 0.52,
-        "alpha": 55.0,
+        "floodplain_damp": 0.33,
+        "res_weight": 0.70,
+        "z_clip": 3.0,
+        "alpha": 80.0,
     },
     "Mezzano": {
         "tau_v": 3.05,
-        "delay_h": 1.00,
-        "c_close": 0.40,
-        "lift_m": 0.34,
+        "delay_h": 0.72,
+        "c_close": 0.50,
+        "lift_m": 0.22,
         "floodplain_start_m": 8.0,
-        "floodplain_damp": 0.26,
-        "blend_kin": 0.52,
-        "alpha": 55.0,
+        "floodplain_damp": 0.38,
+        "res_weight": 0.70,
+        "z_clip": 3.0,
+        "alpha": 80.0,
     },
 }
 
 
 def compute_confidence_band_halfwidths() -> Dict[int, float]:
     """
-    Banda di confidenza stretta e leggibile per uso operativo:
-    - +15 min (step 1) → +2 ore (step 8): da ±0,08 m a ±0,25 m
-    - +2 ore (step 8)  → +6 ore (step 24): da ±0,25 m a ±0,45 m
+    Banda di confidenza progressiva e leggibile per uso operativo fino a 10 ore:
+    - +15 min (step 1)  → +2 ore (step 8):  da ±0,08 m a ±0,25 m
+    - +2 ore (step 8)   → +6 ore (step 24): da ±0,25 m a ±0,45 m
+    - +6 ore (step 24)  → +10 ore (step 40): da ±0,45 m a ±0,65 m
     """
     hw: Dict[int, float] = {}
     for h in HORIZONS:
         if h <= 8:
-            # 1 -> 0.08, 8 -> 0.25
             val = 0.08 + (0.25 - 0.08) * ((h - 1) / 7.0)
-        else:
-            # 8 -> 0.25, 24 -> 0.45
+        elif h <= 24:
             val = 0.25 + (0.45 - 0.25) * ((h - 8) / 16.0)
+        else:
+            val = 0.45 + (0.65 - 0.45) * ((h - 24) / 16.0)
         hw[h] = round(float(val), 2)
     return hw
 
@@ -110,8 +114,10 @@ BAND_HALFWIDTH_BY_H: Dict[int, float] = compute_confidence_band_halfwidths()
 def fit_local_kinematics(values: np.ndarray) -> Tuple[float, float, float, float]:
     """
     Stima livello corrente y0, derivata prima v0 (m/h), derivata seconda a0 (m/h²)
-    e velocità dell'ultima ora v1h (m/h) tramite regressione quadratica locale
-    sugli ultimi 6–9 campioni validi (1,5–2 ore a passo 15 minuti).
+    e velocità dell'ultima ora v1h (m/h) sugli ultimi 4–9 campioni validi (1–2 ore).
+    Usa regolarizzazione di Tikhonov sulla curvatura a0 (più forte su 5–6 campioni)
+    e raccordo progressivo lineare → quadratico da n=4 a n=8 per evitare salti
+    bruschi quando l'utente aggiunge righe in tabella.
     """
     w = values[~np.isnan(values)]
     if len(w) < 2:
@@ -123,13 +129,19 @@ def fit_local_kinematics(values: np.ndarray) -> Tuple[float, float, float, float
     tau = np.linspace(-0.25 * (n - 1), 0.0, n)
 
     if n >= 5:
-        # Pesi leggermente maggiori sui campioni più recenti per seguire la dinamica attuale
         weights = np.linspace(0.65, 1.35, n)
-        W = np.diag(weights)
         A = np.column_stack([np.ones(n), tau, 0.5 * (tau ** 2)])
-        coeffs, *_ = np.linalg.lstsq(W @ A, W @ w, rcond=None)
-        v0 = float(coeffs[1])
-        a0 = float(coeffs[2])
+        Aw = A * weights[:, None]
+        bw = w * weights
+        lam_eff = 0.22 * ((9.0 / n) ** 2)
+        reg = np.diag([0.0, 0.0, lam_eff])
+        coeffs = np.linalg.solve(Aw.T @ Aw + reg, Aw.T @ bw)
+        v_quad = float(coeffs[1])
+        a_quad = float(coeffs[2])
+        blend = float(np.clip((n - 4) / 4.0, 0.0, 1.0))
+        v_lin = float(np.polyfit(tau, w, 1)[0])
+        v0 = blend * v_quad + (1.0 - blend) * v_lin
+        a0 = blend * a_quad
     else:
         v0 = float(np.polyfit(tau, w, 1)[0])
         a0 = 0.0
@@ -141,10 +153,7 @@ def fit_local_kinematics(values: np.ndarray) -> Tuple[float, float, float, float
 
 
 def simple_damped_parabola(y0: float, v0: float, a0: float) -> np.ndarray:
-    """
-    Riferimento: semplice estrapolazione parabolica smorzata senza correzione di inerzia.
-    La velocità di salita decade rapidamente -> picco anticipato (~1h) e più basso (~0,50 m).
-    """
+    """Riferimento: semplice estrapolazione parabolica smorzata senza correzione di inerzia."""
     dt = DT_HOURS
     if v0 > 0.03:
         a_close = min(-0.42 * v0, a0) if a0 < 0 else -0.42 * v0
@@ -163,31 +172,48 @@ def inertial_damped_extrapolation(
     params: dict,
 ) -> np.ndarray:
     """
-    Estrapolazione polinomiale smorzata con inerzia corretta sulla derivata prima:
-    - Ritarda la frenata della velocità di salita (delay_h ≈ 0,9-1,0 h = ~4 step)
-    - Rallenta il decadimento della derivata prima (tau_v più ampio) e aggiunge
-      un impulso inerziale dolce proporzionale alla forza di salita (tanh)
-    - Applica attenuazione di laminazione golenale ai livelli elevati (> 8,6-8,8 m)
+    Estrapolazione polinomiale smorzata con inerzia adattiva alla fase dell'onda:
+    - Sulla rampa di salita sostenuta mantiene inerzia idrologica proporzionale a v_eff
+    - Quando l'onda sta decelerando vicino al colmo (a0 < 0 relativo a v_eff), riduce
+      progressivamente ritardo di frenata e spinta inerziale (crest_gate) così il picco
+      previsto converge sul colmo reale anziché slittare in avanti
+    - Applica attenuazione di laminazione golenale ai livelli elevati
     - Dopo il colmo raccorda in un esaurimento idrologico realistico.
     """
     dt = DT_HOURS
     v_eff = 0.60 * v0 + 0.40 * v1h
 
     if v_eff > 0.03:
+        # Gate di prossimità al colmo: spegne la spinta inerziale quando l'onda frena (a0 < 0)
+        decel_idx = max(0.0, -a0) / max(v_eff, 0.04)
+        dec_gate = 1.0 / (1.0 + (2.0 * decel_idx) ** 2)
+
+        # Accoppiamento velocità-orizzonte adattato al Lamone (piene rapide fino a >1 m/h):
+        # mantiene la frenata piena sulle salite ripide (sp_max=1.0) e chiude prima vicino al colmo
+        speed_scale = float(np.clip((v_eff / 0.20) ** 0.25, 0.65, 1.00))
+        crest_gate = dec_gate * speed_scale
+
         rise_strength = float(np.tanh(v_eff / 0.55))
-        t_dec = np.maximum(0.0, dt - params["delay_h"])
+        delay_eff = params["delay_h"] * crest_gate
+        t_dec = np.maximum(0.0, dt - delay_eff)
         floodplain_damp = 1.0 + params["floodplain_damp"] * max(0.0, y0 - params["floodplain_start_m"])
-        a_close = -(params["c_close"] * floodplain_damp) * v_eff + 0.30 * min(0.0, a0)
+        c_close_eff = (params["c_close"] * floodplain_damp) / speed_scale
+        a_close = -c_close_eff * v_eff + 0.65 * min(0.0, a0)
         a_pos = 0.16 * max(0.0, min(a0, 0.8)) * np.exp(-dt / 1.2)
 
-        # Contributo di persistenza inerziale della velocità di salita (~+0,50 m al picco)
-        v_boost = (params["lift_m"] / 2.1) * rise_strength * np.exp(-((dt - 1.35) ** 2) / (2.0 * (1.05 ** 2)))
+        boost_center = 0.55 + 0.80 * crest_gate
+        v_boost = (
+            (params["lift_m"] / 2.1)
+            * crest_gate
+            * rise_strength
+            * np.exp(-((dt - boost_center) ** 2) / (2.0 * (1.05 ** 2)))
+        )
         v_t = (v_eff + a_pos * np.minimum(dt, 1.0) + a_close * t_dec) * np.exp(-dt / params["tau_v"]) + v_boost
 
         rec_cap = -max(0.14, 0.048 * y0)
         v_t = np.maximum(rec_cap, v_t)
     else:
-        v_t = v_eff * np.exp(-dt / 3.0) + 0.10 * float(np.clip(a0, -0.3, 0.3)) * dt * np.exp(-dt / 1.6)
+        v_t = v_eff * np.exp(-dt / 3.5) + 0.10 * float(np.clip(a0, -0.3, 0.3)) * dt * np.exp(-dt / 1.6)
 
     return np.maximum(0.0, y0 + np.cumsum(v_t * 0.25))
 
@@ -197,68 +223,75 @@ def _extract_single_row_features(
     idx: int,
     params: dict,
 ) -> List[float]:
-    """Costruisce il vettore di feature strettamente univariato all'indice `idx`."""
+    """
+    Costruisce il vettore di feature strettamente univariato e limitato in scala:
+    usa solo variazioni relative (d30, d1h, d2h), cinematica locale (v0, v1h, a0) e
+    indicatori di saturazione golenale limitati via tanh (nessun termine quadratico
+    non limitato che possa esplodere fuori campione su piene più rapide o più alte).
+    """
     w = vals[max(0, idx - 12) : idx + 1]
     y0, v0, a0, v1h = fit_local_kinematics(w)
 
-    def gl(lag_steps: int) -> float:
+    def gd(lag_steps: int) -> float:
         j = max(0, idx - lag_steps)
-        return float(vals[j]) if not np.isnan(vals[j]) else y0
+        prev = float(vals[j]) if not np.isnan(vals[j]) else y0
+        return y0 - prev
 
     v_pos = max(0.0, v0)
     v_neg = min(0.0, v0)
     w_recent = w[-min(9, len(w)) :]
-    wmax = float(np.nanmax(w_recent))
-    drop_max = wmax - y0
-    high_stage = max(0.0, y0 - 7.5)
+    drop_max = float(np.nanmax(w_recent)) - y0
+    fp_start = float(params.get("floodplain_start_m", 8.5))
+    fp_sat = float(np.tanh(max(0.0, y0 - (fp_start - 1.0)) / 2.5))
+    stage_norm = float(np.tanh((y0 - (fp_start - 3.5)) / 4.0))
     kin_d = inertial_damped_extrapolation(y0, v0, a0, v1h, params) - y0
 
     return [
-        y0,
-        gl(2),   # -30 min
-        gl(4),   # -1 h
-        gl(5),   # -1 h 15 min (disponibile anche con soli 6 valori!)
-        gl(8),   # -2 h
+        stage_norm,
+        fp_sat,
+        gd(2),   # delta 30 min
+        gd(4),   # delta 1 h
+        gd(8),   # delta 2 h
         v0,
         v1h,
-        a0,
+        float(np.clip(a0, -1.5, 1.5)),
         v_pos,
         v_neg,
-        v_pos ** 2,
-        v_pos * y0,
-        a0 * v_pos,
         drop_max,
-        high_stage ** 2,
-        v_pos * high_stage,
         float(kin_d[3]),   # +1h
         float(kin_d[7]),   # +2h
-        float(kin_d[11]),  # +3h
         float(kin_d[15]),  # +4h
-        float(kin_d[19]),  # +5h
         float(kin_d[23]),  # +6h
+        float(kin_d[31]),  # +8h
+        float(kin_d[39]),  # +10h
     ]
 
 
 FEATURE_COLS: List[str] = [
-    "y0", "y_m30", "y_m1h", "y_m1h15", "y_m2h",
+    "stage_norm", "fp_sat",
+    "d30", "d1h", "d2h",
     "v0", "v1h", "a0", "v_pos", "v_neg",
-    "v_pos_sq", "v_pos_y0", "a0_v_pos",
-    "drop_max", "high_sq", "v_high",
-    "kin_1h", "kin_2h", "kin_3h", "kin_4h", "kin_5h", "kin_6h",
+    "drop_max",
+    "kin_1h", "kin_2h", "kin_4h", "kin_6h", "kin_8h", "kin_10h",
 ]
 
 
-def build_univariate_dataset(series: pd.Series, params: dict) -> pd.DataFrame:
+def build_univariate_dataset(series: pd.Series, params: dict) -> Tuple[pd.DataFrame, np.ndarray]:
     vals = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
     rows: List[List[float]] = []
+    kin_rows: List[np.ndarray] = []
     valid_idx: List[int] = []
     for i in range(5, len(vals)):  # minimo 6 valori
         w = vals[max(0, i - 12) : i + 1]
         if np.isnan(vals[i]) or np.isnan(w[-6:]).sum() > 1:
             continue
         rows.append(_extract_single_row_features(vals, i, params))
+        y0, v0, a0, v1h = fit_local_kinematics(w)
+        kin_rows.append(inertial_damped_extrapolation(y0, v0, a0, v1h, params) - y0)
         valid_idx.append(i)
-    return pd.DataFrame(rows, index=series.index[valid_idx], columns=FEATURE_COLS)
+    X_df = pd.DataFrame(rows, index=series.index[valid_idx], columns=FEATURE_COLS)
+    kin_mat = np.vstack(kin_rows) if kin_rows else np.zeros((0, HORIZON_STEPS), dtype=float)
+    return X_df, kin_mat
 
 
 def _smooth_deltas(deltas: np.ndarray) -> np.ndarray:
@@ -275,8 +308,8 @@ def train_and_evaluate(
     """
     Carica dinamicamente tutti i CSV storici Arpae-SIMC presenti nella cartella,
     aggiorna l'analisi (`analisi_risultati.json`, `dati_puliti_lamone.csv`),
-    addestra i modelli univariati (Reda, Pieve Cesato e Mezzano), valuta in LOEO-CV e
-    verifica la correzione di picco (+~0,50 m) e ritardo (+~1h / 4 step).
+    addestra i modelli univariati a 10 ore (Reda, Pieve Cesato, Mezzano),
+    valuta in LOEO-CV e verifica la calibrazione multi-anticipo (-4h, -2h, -1h).
     """
     discovered_files = discover_arpae_csv_files(base_dir)
     csv_signature = get_csv_signature(base_dir)
@@ -291,8 +324,10 @@ def train_and_evaluate(
             pass
 
     bundle: dict = {
-        "schema_version": 7,
+        "schema_version": 11,
+        "basin": "Fiume Lamone",
         "univariate": True,
+        "residual_mode": True,
         "csv_signature": csv_signature,
         "event_files": [p.name for p in discovered_files],
         "event_names": list(events_dfs.keys()),
@@ -307,51 +342,52 @@ def train_and_evaluate(
         "event_files": [p.name for p in discovered_files],
         "event_names": list(events_dfs.keys()),
         "n_events": len(events_dfs),
+        "horizon_hours": HORIZON_HOURS,
         "band_halfwidth_by_h": {str(k): v for k, v in BAND_HALFWIDTH_BY_H.items()},
     }
 
     for target in TARGET_STATIONS:
         params = STATION_INERTIA_PARAMS[target]
-        blend_kin = params["blend_kin"]
-        alpha = params["alpha"]
+        res_weight = float(params["res_weight"])
+        z_clip = float(params["z_clip"])
+        alpha = float(params["alpha"])
 
         ev_data = {}
         for ev_name, df_ev in events_dfs.items():
             if target not in df_ev.columns or df_ev[target].dropna().empty:
                 continue
             s = df_ev[target]
-            X = build_univariate_dataset(s, params)
+            X, kin_ev = build_univariate_dataset(s, params)
             if X.empty:
                 continue
             Y = pd.DataFrame({h: s.shift(-h) - s for h in HORIZONS}, index=s.index).loc[X.index]
-            ev_data[ev_name] = (X, Y, s.loc[X.index])
+            ev_data[ev_name] = (X, Y, kin_ev, s.loc[X.index])
 
-        # 1. Leave-One-Event-Out Cross-Validation (solo sulla singola stazione!)
+        # 1. Leave-One-Event-Out Cross-Validation (Residual Ridge sulla singola stazione)
         sq_errs = {h: [] for h in HORIZONS}
         abs_errs = {h: [] for h in HORIZONS}
         for test_ev in ev_data:
-            X_tr = pd.concat([ev_data[e][0] for e in ev_data if e != test_ev])
-            Y_tr = pd.concat([ev_data[e][1] for e in ev_data if e != test_ev])
-            X_te, Y_te, _ = ev_data[test_ev]
+            if len(ev_data) > 1:
+                X_tr = pd.concat([ev_data[e][0] for e in ev_data if e != test_ev])
+                Y_tr = pd.concat([ev_data[e][1] for e in ev_data if e != test_ev])
+                kin_tr = np.vstack([ev_data[e][2] for e in ev_data if e != test_ev])
+            else:
+                X_tr, Y_tr, kin_tr, _ = ev_data[test_ev]
+            X_te, Y_te, kin_te, _ = ev_data[test_ev]
 
             sc = StandardScaler()
-            X_tr_s = sc.fit_transform(X_tr)
-            X_te_s = sc.transform(X_te)
+            X_tr_s = np.clip(sc.fit_transform(X_tr), -z_clip, z_clip)
+            X_te_s = np.clip(sc.transform(X_te), -z_clip, z_clip)
 
-            ar_mat = np.zeros((len(X_te), HORIZON_STEPS))
+            res_mat = np.zeros((len(X_te), HORIZON_STEPS))
             for j, h in enumerate(HORIZONS):
-                m = Y_tr[h].notna().to_numpy()
+                y_res = Y_tr[h].to_numpy() - kin_tr[:, j]
+                m = ~np.isnan(y_res)
                 reg = Ridge(alpha=alpha)
-                reg.fit(X_tr_s[m], Y_tr.loc[m, h].to_numpy())
-                ar_mat[:, j] = reg.predict(X_te_s)
+                reg.fit(X_tr_s[m], y_res[m])
+                res_mat[:, j] = res_weight * reg.predict(X_te_s)
 
-            kin_mat = np.vstack(
-                [
-                    inertial_damped_extrapolation(r["y0"], r["v0"], r["a0"], r["v1h"], params) - r["y0"]
-                    for _, r in X_te.iterrows()
-                ]
-            )
-            comb = (1.0 - blend_kin) * ar_mat + blend_kin * kin_mat
+            comb = kin_te + res_mat
             sm = np.vstack([_smooth_deltas(comb[i]) for i in range(len(X_te))])
 
             for j, h in enumerate(HORIZONS):
@@ -364,17 +400,19 @@ def train_and_evaluate(
         rmse_by_h = {h: round(float(np.sqrt(np.mean(sq_errs[h]))), 3) for h in HORIZONS}
         mae_by_h = {h: round(float(np.mean(abs_errs[h])), 3) for h in HORIZONS}
 
-        # 2. Addestramento finale su tutti i CSV storici della singola stazione
+        # 2. Addestramento finale Residual Ridge su tutti gli eventi storici della singola stazione
         X_all = pd.concat([ev_data[e][0] for e in ev_data])
         Y_all = pd.concat([ev_data[e][1] for e in ev_data])
+        kin_all = np.vstack([ev_data[e][2] for e in ev_data])
         sc_final = StandardScaler()
-        X_all_s = sc_final.fit_transform(X_all)
+        X_all_s = np.clip(sc_final.fit_transform(X_all), -z_clip, z_clip)
 
         final_models: Dict[int, Ridge] = {}
-        for h in HORIZONS:
-            m = Y_all[h].notna().to_numpy()
+        for j, h in enumerate(HORIZONS):
+            y_res = Y_all[h].to_numpy() - kin_all[:, j]
+            m = ~np.isnan(y_res)
             reg = Ridge(alpha=alpha)
-            reg.fit(X_all_s[m], Y_all.loc[m, h].to_numpy())
+            reg.fit(X_all_s[m], y_res[m])
             final_models[h] = reg
 
         bundle["targets"][target] = {
@@ -386,7 +424,7 @@ def train_and_evaluate(
             "mae_by_h": mae_by_h,
         }
 
-        # 3. Verifica calibrazione sui colmi reali dei CSV + confronto con parabola semplice
+        # 3. Verifica calibrazione multi-anticipo sui colmi reali (-4h, -2h, -1h)
         calibration_rows = []
         for ev_name, df_ev in events_dfs.items():
             if target not in df_ev.columns or df_ev[target].dropna().empty:
@@ -394,12 +432,12 @@ def train_and_evaluate(
             s = df_ev[target]
             pk_ts = s.idxmax()
             pk_val = float(s.max())
-            for lead_h in (3, 2):
+            for lead_h in (4, 2, 1):
                 t0 = pk_ts - pd.Timedelta(hours=lead_h)
                 win = s.loc[t0 - pd.Timedelta(hours=2.5) : t0].dropna()
                 if len(win) < 6 or t0 not in s.index or pd.isna(s.loc[t0]):
                     continue
-                fc, sm_info = predict_univariate_6h(bundle, target, win)
+                fc, sm_info = predict_univariate_10h(bundle, target, win)
                 err_m = round(sm_info["forecast_peak_m"] - pk_val, 2)
                 dt_min = int(round((sm_info["forecast_peak_time"] - pk_ts).total_seconds() / 60.0))
                 calibration_rows.append(
@@ -427,10 +465,17 @@ def train_and_evaluate(
             "rmse_3h": rmse_by_h[12],
             "rmse_4h": rmse_by_h[16],
             "rmse_6h": rmse_by_h[24],
+            "rmse_8h": rmse_by_h[32],
+            "rmse_10h": rmse_by_h[40],
             "mae_2h": mae_by_h[8],
             "mae_6h": mae_by_h[24],
-            "mean_lift_vs_parabola_m": round(float(np.mean([r["delta_vs_parabola_m"] for r in calibration_rows])), 2),
-            "mean_delay_vs_parabola_min": int(round(float(np.mean([r["ritardo_vs_parabola_min"] for r in calibration_rows])))),
+            "mae_10h": mae_by_h[40],
+            "mean_lift_vs_parabola_m": round(float(np.mean([r["delta_vs_parabola_m"] for r in calibration_rows])), 2)
+            if calibration_rows
+            else 0.0,
+            "mean_delay_vs_parabola_min": int(round(float(np.mean([r["ritardo_vs_parabola_min"] for r in calibration_rows]))))
+            if calibration_rows
+            else 0,
             "calibration_tests": calibration_rows,
         }
 
@@ -456,11 +501,10 @@ def load_model_bundle(
 ) -> dict:
     """
     Carica il modello univariato; riaddestra AUTOMATICAMENTE dai CSV se:
-    - il file .joblib del modello non esiste (es. su Streamlit Cloud dopo git clone)
+    - il file .joblib del modello non esiste
     - il file .joblib è corrotto o incompatibile tra versioni di scikit-learn/Python
-    - lo schema è obsoleto (< 7)
-    - sono stati aggiunti/modificati file CSV nella cartella (controllo dinamico via glob)
-    Se `events_dfs` è già stato letto e pulito in cache, lo riutilizza senza rileggere i CSV.
+    - lo schema è obsoleto (< 11) o l'orizzonte non corrisponde a 10h
+    - sono stati aggiunti/modificati file CSV nella cartella
     """
     current_sig = csv_signature if csv_signature is not None else get_csv_signature(base_dir)
     bundle = None
@@ -473,8 +517,10 @@ def load_model_bundle(
     if (
         bundle is None
         or not isinstance(bundle, dict)
-        or bundle.get("schema_version", 0) < 7
+        or bundle.get("schema_version", 0) < 11
+        or bundle.get("horizon_hours") != HORIZON_HOURS
         or not bundle.get("univariate", False)
+        or not bundle.get("residual_mode", False)
         or bundle.get("csv_signature") != current_sig
         or not all(t in bundle.get("targets", {}) for t in TARGET_STATIONS)
     ):
@@ -487,41 +533,53 @@ def load_model_bundle(
 def compute_auto_upstream_weight(
     upstream_target: dict,
     n_local_obs: int = 8,
+    t0: Optional[pd.Timestamp] = None,
 ) -> Tuple[float, str]:
     """
-    Calcola il peso automatico idrologico w ∈ [0.25, 0.75] (arrotondato a passi del 5%)
-    da assegnare alla stima di Propagazione Monte-Valle rispetto al modello univariato locale:
-    - Più la stazione guida di monte è vicina (lag ridotto), correlata (r alto) e precisa
-      (MAE basso), maggiore è il peso assegnato a monte (es. Faenza -> Reda ~60-65%).
-    - Se le stazioni osservate sono lontane (es. Marradi/Modigliana -> ~40-50%) o se
-      l'utente ha già inserito molte misure locali recenti (10-12 punti), il peso
-      si sposta verso l'idrometro locale.
-    Restituisce (peso_float_0_1, motivazione_breve).
+    Calcola il peso automatico idrologico w ∈ [0.30, 0.85] (arrotondato a passi del 5%)
+    da assegnare alla stima di Propagazione Monte-Valle rispetto al modello univariato locale.
+    Il peso è guidato principalmente dalla distanza temporale dal picco stimato a monte:
+    - Picco lontano (>= 3-4h): prevale la rete di monte (70-85%), perché il singolo
+      idrometro di valle non vede ancora il volume d'onda in arrivo dalla collina.
+    - Avvicinamento (1-3h): transizione fluida (50-70%).
+    - Picco imminente (<= 1h): prevale progressivamente la misura locale (30-45%).
     """
     eff_lag_h = upstream_target.get("eff_lag_hours")
     eff_corr = upstream_target.get("eff_corr")
     eff_mae_m = upstream_target.get("eff_mae_m")
+    raw_t_up = upstream_target.get("time")
 
     lag_h = 3.5 if eff_lag_h is None else max(0.0, float(eff_lag_h))
     corr = 0.90 if eff_corr is None else float(np.clip(eff_corr, 0.40, 1.0))
     mae_m = 0.30 if eff_mae_m is None else max(0.05, float(eff_mae_m))
 
-    s_prox = float(np.exp(-lag_h / 7.5))
+    s_prox = float(np.exp(-lag_h / 9.0))
     s_corr = corr ** 2
-    s_mae = 1.0 / (1.0 + mae_m / 0.45)
+    s_mae = 1.0 / (1.0 + mae_m / 0.50)
+    q_up = 0.35 * s_prox + 0.35 * s_corr + 0.30 * s_mae
 
-    w_up = 0.25 + 0.45 * (0.45 * s_prox + 0.30 * s_corr + 0.25 * s_mae)
+    lead_h: Optional[float] = None
+    if t0 is not None and raw_t_up is not None:
+        lead_h = (pd.Timestamp(raw_t_up) - pd.Timestamp(t0)).total_seconds() / 3600.0
 
-    # Aggiustamento in base alla ricchezza dei dati locali (4 punti -> +0,06; 12 punti -> -0,08)
-    n_eff = max(4, int(n_local_obs))
-    adj_local = 0.06 - 0.14 * float(np.clip((n_eff - 4) / 8.0, 0.0, 1.0))
+    if lead_h is not None:
+        far_frac = float(np.clip((lead_h - 0.5) / 4.0, 0.0, 1.0))
+        w_base = (0.28 + 0.44 * far_frac) + 0.14 * q_up
+        n_eff = max(4, int(n_local_obs))
+        # Bonus alla serie locale solo quando il colmo è ormai vicino (< 2h)
+        near_local_adj = (1.0 - far_frac) * (-0.06 * float(np.clip((n_eff - 4) / 8.0, 0.0, 1.0)))
+        w_raw = float(np.clip(w_base + near_local_adj, 0.30, 0.85))
+        w_rounded = round(w_raw * 20.0) / 20.0
+        lead_it = f"{max(0.0, lead_h):.1f}".replace(".", ",")
+        corr_it = f"{corr:.2f}".replace(".", ",")
+        reason = f"picco tra ~{lead_it}h, r={corr_it}"
+    else:
+        w_raw = float(np.clip(0.35 + 0.40 * q_up, 0.35, 0.75))
+        w_rounded = round(w_raw * 20.0) / 20.0
+        lag_it = f"{lag_h:.1f}".replace(".", ",")
+        corr_it = f"{corr:.2f}".replace(".", ",")
+        reason = f"Δt≈{lag_it}h, r={corr_it}"
 
-    w_raw = float(np.clip(w_up + adj_local, 0.25, 0.75))
-    w_rounded = round(w_raw * 20.0) / 20.0  # passo 5% (0.05)
-
-    lag_it = f"{lag_h:.1f}".replace(".", ",")
-    corr_it = f"{corr:.2f}".replace(".", ",")
-    reason = f"Δt≈{lag_it}h, r={corr_it}, {n_eff} misure locali"
     return float(w_rounded), reason
 
 
@@ -537,16 +595,7 @@ def apply_upstream_peak_constraint(
 ) -> Tuple[np.ndarray, dict]:
     """
     Fonde in modo fluido (C¹) la previsione univariata locale con il picco stimato
-    dalla rete di monte (Propagazione Monte-Valle) tramite peso w ∈ [0, 1]:
-    - w = 0,0 (0%): curva univariata autonoma invariata;
-    - 0 < w < 1 (fusione pesata): calcola il colmo fuso
-        H_fuso = w * H_monte + (1 - w) * H_locale
-        t_fuso = w * t_monte + (1 - w) * t_locale
-      e costruisce una spline cubica di Hermite vincolata C¹ dai dati locali (y0, v_eff)
-      al colmo fuso (t_fuso, H_fuso) con esaurimento idrologico C¹ post-picco;
-    - w = 1,0 (100%): vincolo rigido sul picco di monte (H_monte, t_monte).
-
-    Se `upstream_weight` è None, usa automaticamente `compute_auto_upstream_weight`.
+    dalla rete di monte (Propagazione Monte-Valle) tramite peso w ∈ [0, 1].
     """
     y_up = float(upstream_target["level_m"])
     raw_t_target = upstream_target.get("time")
@@ -554,10 +603,13 @@ def apply_upstream_peak_constraint(
         pd.Timestamp(raw_t_target) if raw_t_target is not None else None
     )
 
-    auto_w, auto_reason = compute_auto_upstream_weight(upstream_target, n_local_obs=n_local_obs)
+    auto_w, auto_reason = compute_auto_upstream_weight(
+        upstream_target, n_local_obs=n_local_obs, t0=t0
+    )
     w = auto_w if upstream_weight is None else float(np.clip(upstream_weight, 0.0, 1.0))
 
-    auto_pk_idx = int(np.argmax(base_levels))
+    auto_max = float(np.max(base_levels))
+    auto_pk_idx = int(np.argmax(base_levels >= auto_max - 0.01))
     auto_T = float(DT_HOURS[auto_pk_idx])
     auto_pk_val = float(base_levels[auto_pk_idx])
     v_eff = 0.60 * v0 + 0.40 * v1h
@@ -568,7 +620,7 @@ def apply_upstream_peak_constraint(
 
     if t_up is not None:
         dt_h = (t_up - t0).total_seconds() / 3600.0
-        if 0.25 <= dt_h <= 12.0:
+        if 0.25 <= dt_h <= 16.0:
             T_up = float(dt_h)
             time_constrained = True
             plot_target_time = t_up
@@ -603,7 +655,6 @@ def apply_upstream_peak_constraint(
             "applicata la fusione sul solo livello all'orario del modello locale."
         )
 
-    # Caso w == 0: restituisce esattamente la curva univariata autonoma
     if w <= 1e-6:
         info = {
             "applied": True,
@@ -616,6 +667,7 @@ def apply_upstream_peak_constraint(
             "target_time_raw": t_up,
             "target_time_plot": plot_target_time,
             "time_constrained": bool(time_constrained),
+            "beyond_horizon": False,
             "beyond_6h": False,
             "target_lead_min": int(round(auto_T * 60.0)),
             "stato": upstream_target.get("stato", "Stimato"),
@@ -624,25 +676,26 @@ def apply_upstream_peak_constraint(
         }
         return base_levels.copy(), info
 
-    # Calcolo del colmo fuso (media pesata tra stima di monte e modello locale)
     y_fused = w * y_up + (1.0 - w) * auto_pk_val
     T_fused = (w * T_up + (1.0 - w) * auto_T) if time_constrained else auto_T
 
-    # Calcolo tasso di esaurimento post-picco realistico per il Lamone
+    # Esaurimento idrologico post-picco C¹ con decadimento esponenziale (evita crolli lineari su 10h)
     rem_h = max(0.5, float(HORIZON_HOURS) - auto_T)
     base_drop_rate = max(0.0, float(base_levels[auto_pk_idx] - base_levels[-1])) / rem_h
     r_phys = max(0.18, 0.048 * max(y_fused, y0))
     r_max = float(np.clip(0.5 * base_drop_rate + 0.5 * r_phys, 0.16, max(0.35, 0.06 * max(y_fused, y0))))
     tau_r = 1.15
+    tau_d = 7.50
+    tau_c = (tau_r * tau_d) / (tau_r + tau_d)
 
     if T_fused <= 0.0:
         s = DT_HOURS
         v_start = min(0.0, v_eff)
-        y_guide = y0 + v_start * tau_r * (1.0 - np.exp(-s / tau_r)) - r_max * (s - tau_r * (1.0 - np.exp(-s / tau_r)))
+        rec_int = tau_d * (1.0 - np.exp(-s / tau_d)) - tau_c * (1.0 - np.exp(-s / tau_c))
+        y_guide = y0 + v_start * tau_r * (1.0 - np.exp(-s / tau_r)) - r_max * rec_int
     else:
         dy = y_fused - y0
         if dy >= 0.0:
-            # Limite analitico anti-overshoot della cubica di Hermite con y'(T)=0: 0 <= T*v_init <= 3*dy
             v_init = float(np.clip(v_eff, 0.0, 2.4 * dy / max(T_fused, 0.25)))
         else:
             v_init = float(np.clip(v_eff, 2.4 * dy / max(T_fused, 0.25), 0.0))
@@ -654,11 +707,11 @@ def apply_upstream_peak_constraint(
         y_rise = h00 * y0 + h10 * (T_fused * v_init) + h01 * y_fused
 
         s = np.maximum(0.0, DT_HOURS - T_fused)
-        y_rec = y_fused - r_max * (s - tau_r * (1.0 - np.exp(-s / tau_r)))
+        rec_int = tau_d * (1.0 - np.exp(-s / tau_d)) - tau_c * (1.0 - np.exp(-s / tau_c))
+        y_rec = y_fused - r_max * rec_int
 
         y_guide = np.where(DT_HOURS <= T_fused, y_rise, y_rec)
 
-    # Transizione continua verso base_levels per pesi molto bassi (w < 0.20)
     if w < 0.20:
         alpha = w / 0.20
         y_const = alpha * y_guide + (1.0 - alpha) * base_levels
@@ -667,6 +720,7 @@ def apply_upstream_peak_constraint(
 
     y_const = np.maximum(0.0, y_const)
 
+    beyond_h = bool(time_constrained and T_up > float(HORIZON_HOURS))
     info = {
         "applied": True,
         "weight_used": round(w, 2),
@@ -678,7 +732,8 @@ def apply_upstream_peak_constraint(
         "target_time_raw": t_up,
         "target_time_plot": plot_target_time,
         "time_constrained": bool(time_constrained),
-        "beyond_6h": bool(time_constrained and T_up > float(HORIZON_HOURS)),
+        "beyond_horizon": beyond_h,
+        "beyond_6h": beyond_h,
         "target_lead_min": int(round(T_fused * 60.0)),
         "stato": upstream_target.get("stato", "Stimato"),
         "stazioni_guida": upstream_target.get("stazioni_guida", "Propagazione Monte-Valle"),
@@ -687,7 +742,7 @@ def apply_upstream_peak_constraint(
     return y_const, info
 
 
-def predict_univariate_6h(
+def predict_univariate_10h(
     bundle: dict,
     target_station: str,
     recent_series: pd.Series,
@@ -695,11 +750,8 @@ def predict_univariate_6h(
     upstream_weight: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, dict]:
     """
-    Previsione UNIVARIATA a 6 ore (24 passi da 15 minuti) a partire dalla serie
+    Previsione UNIVARIATA a 10 ore (40 passi da 15 minuti) a partire dalla serie
     storica recente (minimo 4 valori, consigliati 6-12) della stazione scelta.
-    Se `upstream_peak_target` è fornito (dalla Scheda 1 Propagazione Monte-Valle),
-    fonde in modo fluido la previsione locale con il picco stimato da monte secondo
-    `upstream_weight` (o peso automatico idrologico se None).
     """
     if target_station not in bundle["targets"]:
         raise ValueError(f"Stazione non supportata: {target_station}")
@@ -708,36 +760,35 @@ def predict_univariate_6h(
     if len(s) < 4:
         raise ValueError("Inserire almeno 4 valori numerici validi (consigliati 6–12 valori a passo 15 minuti).")
 
-    # Allinea su griglia regolare 15 minuti e interpola eventuali buchi brevi
     full_idx = pd.date_range(s.index.min(), s.index.max(), freq="15min")
-    s_reg = s.reindex(full_idx).interpolate(method="time", limit=3).dropna()
+    s_reg = s.reindex(full_idx).interpolate(method="time", limit=4).dropna()
     if len(s_reg) < 4:
         raise ValueError("Servono almeno 4 intervalli validi a passo 15 minuti.")
 
     pack = bundle["targets"][target_station]
     params = pack["params"]
-    blend_kin = params["blend_kin"]
+    res_weight = float(params.get("res_weight", 0.55))
+    z_clip = float(params.get("z_clip", 3.0))
 
     vals = s_reg.to_numpy(dtype=float)
     t0 = s_reg.index[-1]
     y0, v0, a0, v1h = fit_local_kinematics(vals)
 
-    # 1. Componente autoregressiva non lineare (addestrata sui CSV della singola stazione)
-    feat_vec = _extract_single_row_features(vals, len(vals) - 1, params)
-    X_row = pd.DataFrame([feat_vec], columns=pack["feature_cols"])
-    X_sc = pack["scaler"].transform(X_row)
-    ar_deltas = np.array([float(pack["models"][h].predict(X_sc)[0]) for h in HORIZONS], dtype=float)
-
-    # 2. Componente di estrapolazione polinomiale smorzata con inerzia corretta
+    # 1. Baseline fisica: estrapolazione polinomiale smorzata con inerzia adattiva
     kin_levels = inertial_damped_extrapolation(y0, v0, a0, v1h, params)
     kin_deltas = kin_levels - y0
 
-    # Combinazione fluida + smoothing Savitzky-Golay ancorato a t0
-    comb_deltas = (1.0 - blend_kin) * ar_deltas + blend_kin * kin_deltas
+    # 2. Correzione residua Ridge con feature relative/limitate e z-score clipping
+    feat_vec = _extract_single_row_features(vals, len(vals) - 1, params)
+    X_row = pd.DataFrame([feat_vec], columns=pack["feature_cols"])
+    X_sc = np.clip(pack["scaler"].transform(X_row), -z_clip, z_clip)
+    res_deltas = np.array([res_weight * float(pack["models"][h].predict(X_sc)[0]) for h in HORIZONS], dtype=float)
+
+    # Combinazione fisica + residuo appreso + smoothing Savitzky-Golay ancorato a t0
+    comb_deltas = kin_deltas + res_deltas
     sm_deltas = _smooth_deltas(comb_deltas)
     autonomous_levels = np.maximum(0.0, y0 + sm_deltas)
 
-    # 3. Fusione pesata opzionale con Propagazione Monte-Valle (Scheda 1)
     constraint_info: dict = {"applied": False}
     if upstream_peak_target is not None and upstream_peak_target.get("level_m") is not None:
         pred_levels, constraint_info = apply_upstream_peak_constraint(
@@ -753,10 +804,8 @@ def predict_univariate_6h(
     else:
         pred_levels = autonomous_levels
 
-    # Curva di confronto: semplice parabola smorzata (senza correzione inerzia)
     parab_levels = simple_damped_parabola(y0, v0, a0)
 
-    # Banda di confidenza stretta e leggibile (±0,25 m a 2h -> ±0,45 m a 6h)
     hw_arr = np.array([BAND_HALFWIDTH_BY_H[h] for h in HORIZONS], dtype=float)
     band_min = np.maximum(0.0, pred_levels - hw_arr)
     band_max = pred_levels + hw_arr
@@ -775,14 +824,21 @@ def predict_univariate_6h(
         index=pd.DatetimeIndex(future_times, name="timestamp"),
     )
 
-    peak_idx = int(np.argmax(pred_levels))
+    # Su colmi piatti del modello autonomo seleziona il primo istante entro 1 cm dal massimo;
+    # sulla curva accoppiata C¹ analitica usa invece il massimo esatto così coincide con T_fused.
+    pred_max = float(np.max(pred_levels))
+    if constraint_info.get("applied") and float(constraint_info.get("weight_used", 0.0)) >= 0.20:
+        peak_idx = int(np.argmax(pred_levels))
+    else:
+        peak_idx = int(np.argmax(pred_levels >= pred_max - 0.01))
     peak_val = float(pred_levels[peak_idx])
     peak_time = future_times[peak_idx]
     peak_hw = float(hw_arr[peak_idx])
     peak_min = float(band_min[peak_idx])
     peak_max = float(band_max[peak_idx])
 
-    auto_pk_idx = int(np.argmax(autonomous_levels))
+    auto_max = float(np.max(autonomous_levels))
+    auto_pk_idx = int(np.argmax(autonomous_levels >= auto_max - 0.01))
     auto_pk_val = float(autonomous_levels[auto_pk_idx])
 
     parab_pk_idx = int(np.argmax(parab_levels))
@@ -792,7 +848,7 @@ def predict_univariate_6h(
 
     if peak_val >= y0 + 0.05:
         if peak_idx == len(pred_levels) - 1:
-            phase = "In crescita continua (colmo possibile oltre +6h)"
+            phase = "In crescita continua (colmo possibile oltre +10h)"
         elif peak_idx <= 3:
             phase = "Picco imminente (entro 1 ora)"
         elif a0 > 0.08:
@@ -829,21 +885,29 @@ def predict_univariate_6h(
     return forecast_df, summary
 
 
+# Alias di compatibilità per eventuali import legacy
+predict_univariate_6h = predict_univariate_10h
+
+
 def main() -> None:
     files = discover_arpae_csv_files(BASE_DIR)
     print(f"CSV storici Arpae-SIMC rilevati dinamicamente ({len(files)}): {[p.name for p in files]}")
-    print("Addestramento modello UNIVARIATO 6 ore (Reda e Pieve Cesato)...")
+    print("Addestramento modello UNIVARIATO 10 ore (Reda, Pieve Cesato, Mezzano)...")
     _, metrics = train_and_evaluate(base_dir=BASE_DIR)
 
     print("\n" + "=" * 96)
-    print(f"CALIBRAZIONE MODELLO UNIVARIATO 6 ORE SU {metrics['n_events']} EVENTI STORICI: {', '.join(metrics['event_names'])}")
+    print(f"CALIBRAZIONE MODELLO UNIVARIATO 10 ORE FIUME LAMONE SU {metrics['n_events']} EVENTI STORICI: {', '.join(metrics['event_names'])}")
     print("=" * 96)
-    print(f"Banda di confidenza: +1h ±{BAND_HALFWIDTH_BY_H[4]:.2f}m | +2h ±{BAND_HALFWIDTH_BY_H[8]:.2f}m | +4h ±{BAND_HALFWIDTH_BY_H[16]:.2f}m | +6h ±{BAND_HALFWIDTH_BY_H[24]:.2f}m")
+    print(
+        f"Banda di confidenza: +1h ±{BAND_HALFWIDTH_BY_H[4]:.2f}m | +2h ±{BAND_HALFWIDTH_BY_H[8]:.2f}m | "
+        f"+6h ±{BAND_HALFWIDTH_BY_H[24]:.2f}m | +10h ±{BAND_HALFWIDTH_BY_H[40]:.2f}m"
+    )
 
     for target in TARGET_STATIONS:
         m = metrics[target]
         print(
-            f"\n>>> {target} | LOEO RMSE +1h:{m['rmse_1h']:.2f}m +2h:{m['rmse_2h']:.2f}m +4h:{m['rmse_4h']:.2f}m +6h:{m['rmse_6h']:.2f}m | "
+            f"\n>>> {target} | LOEO RMSE +1h:{m['rmse_1h']:.2f}m +2h:{m['rmse_2h']:.2f}m +4h:{m['rmse_4h']:.2f}m "
+            f"+6h:{m['rmse_6h']:.2f}m +8h:{m['rmse_8h']:.2f}m +10h:{m['rmse_10h']:.2f}m | "
             f"Media correzione vs parabola: {m['mean_lift_vs_parabola_m']:+.2f}m, {m['mean_delay_vs_parabola_min']:+d} min"
         )
         for r in m["calibration_tests"]:

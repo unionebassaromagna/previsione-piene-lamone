@@ -9,8 +9,8 @@ Web App locale Streamlit per il monitoraggio e la previsione delle piene sul fiu
   con valore numerico di livello inserito. Salva in st.session_state i picchi
   stimati per Reda e Pieve Cesato.
 - Scheda 2: '📈 Previsione Curva Singolo Idrometro'
-  Previsione univariata a 6 ore (24 passi da 15 minuti) per Reda o Pieve Cesato
-  con persistenza separata in st.session_state ('df_reda', 'df_pieve'), controlli
+  Previsione univariata a 10 ore (40 passi da 15 minuti) per Reda, Pieve Cesato o Mezzano
+  con persistenza separata in st.session_state ('df_reda', 'df_pieve', 'df_mezzano'), controlli
   integrati sopra la tabella, e raccordo fluido opzionale (st.toggle attivo di
   default) con il picco stimato dalla Scheda 1 (Target da Propagazione Monte-Valle).
 - Scheda 3: '🧪 Calibrazione Modello (CSV Storici)'
@@ -216,7 +216,7 @@ from modello_predittivo import (
     MODEL_PATH,
     compute_auto_upstream_weight,
     load_model_bundle,
-    predict_univariate_6h,
+    predict_univariate_10h,
 )
 from propagazione_picchi import (
     BASIN_STATIONS_META,
@@ -601,8 +601,6 @@ def compute_observed_delta_t_str(
 def build_empty_propagation_table() -> pd.DataFrame:
     """
     Tabella iniziale ordinata idrograficamente da monte a valle:
-    - Colonna 'Fiume' visibile a destra di 'Stazione' ('Lamone' o 'Marzeno').
-    - Colonna 'Settore Bacino' presente ma nascosta di default nella vista.
     - Prima riga (Marradi): data/ora corrente arrotondata per difetto al minuto :00.
     - Ogni riga successiva verso valle: +1 ora e 30 minuti (+90 min) rispetto alla precedente.
     - Colonna 'Valore Picco Osservato (m)' vuota da compilare.
@@ -615,7 +613,6 @@ def build_empty_propagation_table() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "Stazione": [m[0] for m in BASIN_STATIONS_META],
-            "Fiume": [STATION_RIVER[m[0]] for m in BASIN_STATIONS_META],
             "Settore Bacino": [m[1] for m in BASIN_STATIONS_META],
             PROP_COL_TIME: prefilled_times,
             PROP_COL_LEVEL: [""] * len(BASIN_STATIONS_META),
@@ -655,6 +652,7 @@ def parse_propagation_editor(df_edit: pd.DataFrame) -> Tuple[Dict[str, dict], Li
                 ref_date = ts_try
                 break
 
+    last_valid_time: Optional[pd.Timestamp] = None
     for _, row in df_edit.iterrows():
         st_name = str(row.get("Stazione", "")).strip()
         if st_name not in ORDERED_STATIONS:
@@ -672,9 +670,16 @@ def parse_propagation_editor(df_edit: pd.DataFrame) -> Tuple[Dict[str, dict], Li
         if lvl_val is None:
             continue
 
-        t_val, t_inv = parse_peak_time_input(raw_t, ref_date=ref_date)
+        raw_t_clean = "" if raw_t is None else str(raw_t).strip()
+        is_bare_hm = bool(re.fullmatch(r"\d{1,2}[:.]\d{2}", raw_t_clean))
+        t_val, t_inv = parse_peak_time_input(raw_t, ref_date=last_valid_time or ref_date)
         if t_inv:
-            warnings_list.append(f"{st_name}: orario non valido '{str(raw_t).strip()}'")
+            warnings_list.append(f"{st_name}: orario non valido '{raw_t_clean}'")
+        elif t_val is not None:
+            # Gestione passaggio mezzanotte se l'utente inserisce solo HH:MM verso valle
+            if is_bare_hm and last_valid_time is not None and t_val < last_valid_time - pd.Timedelta(hours=2):
+                t_val = t_val + pd.Timedelta(days=1)
+            last_valid_time = t_val
 
         observed[st_name] = {"level_m": lvl_val, "time": t_val}
 
@@ -793,10 +798,9 @@ def create_propagation_profile_figure(results: List[dict]) -> go.Figure:
 # ---------------------------------------------------------------------------
 # Funzioni Scheda 2 — Previsione Curva Singolo Idrometro + Raccordo Monte-Valle
 # ---------------------------------------------------------------------------
-def build_empty_input_table(n_quarters: int = 12) -> pd.DataFrame:
+def build_empty_input_table(n_rows: int = 4) -> pd.DataFrame:
     now = pd.Timestamp.now().floor("15min")
-    start = now - pd.Timedelta(minutes=15 * n_quarters)
-    idx = pd.date_range(start, now, freq="15min")
+    idx = pd.date_range(end=now, periods=max(1, int(n_rows)), freq="15min")
     return pd.DataFrame(
         {
             "Data/Ora": idx.strftime("%Y-%m-%d %H:%M"),
@@ -1033,7 +1037,7 @@ def create_univariate_figure(
     fc_label = (
         f"Previsione fusa (Monte {fc_w_pct}% / Locale {100 - fc_w_pct}%)"
         if is_coupled
-        else "Previsione univariata (+6 ore)"
+        else "Previsione univariata (+10 ore)"
     )
     fig.add_trace(
         go.Scatter(
@@ -1067,7 +1071,7 @@ def create_univariate_figure(
                 line=dict(color="#991b1b", width=2),
             ),
             hovertemplate=(
-                f"<b>PICCO PREVISTO (6h)</b><br>"
+                f"<b>PICCO PREVISTO (10h)</b><br>"
                 f"Livello: <b>{fmt_it(peak_val)} m</b> (±{fmt_it(peak_hw)} m)<br>"
                 f"Intervallo: <b>{fmt_it(peak_min)} – {fmt_it(peak_max)} m</b><br>"
                 f"{time_line}<extra></extra>"
@@ -1081,13 +1085,13 @@ def create_univariate_figure(
         y_tgt = float(up_info["target_level_m"])
         t_tgt_str = t_tgt.strftime("%d/%m %H:%M")
 
-        if up_info.get("beyond_6h"):
+        if up_info.get("beyond_horizon", up_info.get("beyond_6h")):
             fig.add_trace(
                 go.Scatter(
                     x=[fc_x[-1], t_tgt],
                     y=[fc_y[-1], y_tgt],
                     mode="lines",
-                    name="Raccordo verso Target oltre +6h",
+                    name="Raccordo verso Target oltre +10h",
                     line=dict(color="#059669", width=2.2, dash="dash"),
                     hoverinfo="skip",
                 )
@@ -1213,7 +1217,7 @@ def create_univariate_figure(
     )
     fig.update_layout(
         title=dict(
-            text=f"Previsione a 6 Ore — {target_station}{title_suffix}",
+            text=f"Previsione a 10 Ore — {target_station}{title_suffix}",
             font=dict(size=18, color="#0f172a"),
             y=0.97,
         ),
@@ -1303,10 +1307,6 @@ with tab_prop:
         st.session_state["prop_table_ver"] = 0
     if "prop_input_df" not in st.session_state:
         st.session_state["prop_input_df"] = build_empty_propagation_table()
-    elif "Fiume" not in st.session_state["prop_input_df"].columns:
-        df_tmp = st.session_state["prop_input_df"].copy()
-        df_tmp.insert(1, "Fiume", df_tmp["Stazione"].map(STATION_RIVER).fillna("Lamone"))
-        st.session_state["prop_input_df"] = df_tmp
 
     c_p1, c_p2 = st.columns([3.7, 1.3], vertical_alignment="center")
     with c_p1:
@@ -1322,14 +1322,13 @@ with tab_prop:
             st.session_state["prop_table_ver"] += 1
             st.rerun()
 
-    prop_col_order = ["Stazione", "Fiume", PROP_COL_TIME, PROP_COL_LEVEL]
+    prop_col_order = ["Stazione", PROP_COL_TIME, PROP_COL_LEVEL]
 
     edited_prop_df = st.data_editor(
         st.session_state["prop_input_df"],
         column_order=prop_col_order,
         column_config={
             "Stazione": st.column_config.TextColumn("Stazione", disabled=True, width="medium"),
-            "Fiume": st.column_config.TextColumn("Fiume", disabled=True, width="small"),
             "Settore Bacino": st.column_config.TextColumn("Settore Bacino", disabled=True, width="medium"),
             PROP_COL_TIME: st.column_config.TextColumn(
                 PROP_COL_TIME,
@@ -1447,7 +1446,6 @@ with tab_prop:
                 summary_rows.append(
                     {
                         "Stazione": r["stazione"],
-                        "Fiume": STATION_RIVER[r["stazione"]],
                         "Settore Bacino": r["settore"],
                         "Stato": badge_st,
                         "Livello Picco (m)": fmt_it(r["livello_m"]),
@@ -1496,7 +1494,6 @@ with tab_prop:
 
         summary_col_order = [
             "Stazione",
-            "Fiume",
             "Stato",
             "Livello Picco (m)",
             "Stato / Scarto Soglia",
@@ -1517,7 +1514,6 @@ with tab_prop:
             column_order=summary_col_order,
             column_config={
                 "Stazione": st.column_config.TextColumn("Stazione", width="small"),
-                "Fiume": st.column_config.TextColumn("Fiume", width="small"),
                 "Stato": st.column_config.TextColumn("Stato", width="small"),
                 "Livello Picco (m)": st.column_config.TextColumn("Livello (m)", width="small"),
                 "Stato / Scarto Soglia": st.column_config.TextColumn("Stato / Scarto Soglia", width="medium"),
@@ -1556,7 +1552,7 @@ with tab_prop:
 with tab_single:
     # --- PANNELLO CONTROLLI INTEGRATO (ex Sidebar) ---
     with st.container(border=True):
-        ctrl_c1, ctrl_c2, ctrl_c3 = st.columns([1.8, 1.4, 1.4], vertical_alignment="center")
+        ctrl_c1, ctrl_c2 = st.columns([1.8, 1.4], vertical_alignment="center")
         with ctrl_c1:
             target_station = st.radio(
                 "Idrometro target",
@@ -1574,19 +1570,11 @@ with tab_single:
                 horizontal=True,
                 key="single_input_mode",
             )
-        with ctrl_c3:
-            n_quarters = st.selectbox(
-                "Righe iniziali tabella (quarti d'ora)",
-                options=[8, 12],
-                index=1,
-                format_func=lambda q: f"{q} quarti d'ora ({q // 4} ore — {q + 1} righe)",
-                key="single_n_quarters",
-            )
 
         opt_c1, opt_c2, opt_c3, opt_c4, opt_c5 = st.columns(5)
         with opt_c1:
             show_ci = st.checkbox(
-                "Banda di confidenza (±0,25→±0,45 m)",
+                "Banda di confidenza (±0,25→±0,65 m)",
                 value=True,
                 key="opt_show_ci",
             )
@@ -1618,7 +1606,7 @@ with tab_single:
     # --- INIZIALIZZAZIONE & PERSISTENZA SEPARATA REDA / PIEVE CESATO / MEZZANO ---
     for slug in STATION_STATE_SLUG.values():
         if f"df_{slug}" not in st.session_state:
-            st.session_state[f"df_{slug}"] = build_empty_input_table(n_quarters)
+            st.session_state[f"df_{slug}"] = build_empty_input_table(4)
             st.session_state[f"df_{slug}_base"] = st.session_state[f"df_{slug}"].copy()
             st.session_state[f"editor_ver_{slug}"] = 0
         if f"paste_{slug}" not in st.session_state:
@@ -1628,8 +1616,6 @@ with tab_single:
         st.session_state["prev_single_station"] = target_station
     if "prev_single_mode" not in st.session_state:
         st.session_state["prev_single_mode"] = input_mode
-    if "prev_single_n_quarters" not in st.session_state:
-        st.session_state["prev_single_n_quarters"] = n_quarters
 
     active_slug = STATION_STATE_SLUG[target_station]
 
@@ -1644,19 +1630,10 @@ with tab_single:
         st.session_state["prev_single_station"] = target_station
         st.session_state["prev_single_mode"] = input_mode
 
-    # Se cambia il numero di righe iniziali, aggiorna solo le tabelle ancora vuote (preserva i dati digitati)
-    if st.session_state["prev_single_n_quarters"] != n_quarters:
-        for slug in STATION_STATE_SLUG.values():
-            if not has_any_typed_level(st.session_state[f"df_{slug}"]):
-                st.session_state[f"df_{slug}"] = build_empty_input_table(n_quarters)
-                st.session_state[f"df_{slug}_base"] = st.session_state[f"df_{slug}"].copy()
-                st.session_state[f"editor_ver_{slug}"] += 1
-        st.session_state["prev_single_n_quarters"] = n_quarters
-
     # --- INTEGRAZIONE CON SCHEDA 1 (TARGET DA PROPAGAZIONE MONTE -> VALLE) ---
     prop_est_for_target: Optional[dict] = st.session_state.get("prop_estimates", {}).get(target_station)
 
-    st.subheader(f"Previsione Curva a 6 Ore — {target_station}")
+    st.subheader(f"Previsione Curva a 10 Ore — {target_station}")
 
     # Chiavi dedicate per stazione corrente ('df_reda', 'df_pieve', 'df_mezzano')
     df_key = f"df_{active_slug}"
@@ -1679,7 +1656,7 @@ with tab_single:
                 )
             with c_reset:
                 if st.button(f"🗑️ Svuota {target_station}", width="stretch"):
-                    st.session_state[df_key] = build_empty_input_table(n_quarters)
+                    st.session_state[df_key] = build_empty_input_table(4)
                     st.session_state[base_key] = st.session_state[df_key].copy()
                     st.session_state[ver_key] += 1
                     st.rerun()
@@ -1700,7 +1677,7 @@ with tab_single:
                 },
                 num_rows="dynamic",
                 width="stretch",
-                height=395 if n_quarters == 12 else 335,
+                height=220,
                 key=f"single_editor_{df_key}_{st.session_state[ver_key]}",
             )
             # Persiste sempre nella chiave canonica separata ('df_reda', 'df_pieve', 'df_mezzano')
@@ -1743,9 +1720,15 @@ with tab_single:
                 if prop_est_for_target.get("time") is not None
                 else "orario non specificato"
             )
+            last_obs_t0 = (
+                obs_series.index.max()
+                if obs_series is not None and not obs_series.empty
+                else None
+            )
             auto_w_float, auto_w_reason = compute_auto_upstream_weight(
                 prop_est_for_target,
                 n_local_obs=max(MIN_VALID_POINTS, n_valid),
+                t0=last_obs_t0,
             )
             auto_w_pct = int(round(auto_w_float * 100))
 
@@ -1869,7 +1852,7 @@ with tab_single:
                 )
                 cached_fc = st.session_state.get(single_fc_cache_key)
                 if cached_fc is None or cached_fc.get("key") != fc_key:
-                    forecast_df, summary = predict_univariate_6h(
+                    forecast_df, summary = predict_univariate_10h(
                         bundle,
                         target_station,
                         obs_series,
@@ -1945,7 +1928,7 @@ with tab_single:
                 peak_card_title = (
                     f"Picco previsto (Monte {w_used_pct}% / Locale {100 - w_used_pct}%)"
                     if is_coupled
-                    else "Picco previsto (prossime 6h)"
+                    else "Picco previsto (prossime 10h)"
                 )
                 peak_sub_line2 = (
                     f"Locale: <b>{fmt_it(summary['autonomous_peak_m'])} m</b> · "
@@ -1991,10 +1974,10 @@ with tab_single:
         st.divider()
         st.plotly_chart(single_fc_bundle["fig"], width="stretch")
 
-        with st.expander("📋 Tabella numerica della previsione a 6 ore (24 passi da 15 minuti)", expanded=False):
+        with st.expander("📋 Tabella numerica della previsione a 10 ore (40 passi da 15 minuti)", expanded=False):
             st.dataframe(single_fc_bundle["display_tbl_df"], width="stretch", hide_index=True)
             st.download_button(
-                label="⬇️ Scarica previsione 6h (CSV formato italiano)",
+                label="⬇️ Scarica previsione 10h (CSV formato italiano)",
                 data=single_fc_bundle["csv_out"],
                 file_name=f"previsione_{target_station.lower().replace(' ', '_')}_{summary['last_obs_time'].strftime('%Y%m%d_%H%M')}.csv",
                 mime="text/csv",
@@ -2017,17 +2000,18 @@ with tab_calib:
         st.caption("Nota: `*` indica misura interrotta da blackout sensore (esclusa dal calcolo di Δt e regressione).")
 
     st.divider()
-    st.markdown("### 2. Calibrazione Modello Univariato 6h — Reda, Pieve Cesato & Mezzano (Scheda 2)")
+    st.markdown("### 2. Calibrazione Modello Univariato 10h — Reda, Pieve Cesato & Mezzano (Scheda 2)")
     for st_name in SINGLE_STATIONS:
         m_st = metrics_data.get(st_name)
         if not m_st:
             continue
         st.markdown(f"#### {st_name}")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Incremento picco vs parabola", f"{fmt_it(m_st['mean_lift_vs_parabola_m'], signed=True)} m", "Target: ~ +0,50 m")
-        c2.metric("Ritardo picco vs parabola", f"{m_st['mean_delay_vs_parabola_min']:+d} min", "Target: ~ +60 min (4 step)")
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Incremento picco vs parabola", f"{fmt_it(m_st['mean_lift_vs_parabola_m'], signed=True)} m", "Confronto parabola")
+        c2.metric("Ritardo picco vs parabola", f"{m_st['mean_delay_vs_parabola_min']:+d} min", "Inerzia onda")
         c3.metric("LOEO RMSE (+2h)", f"{fmt_it(m_st['rmse_2h'])} m", "Banda: ±0,25 m")
         c4.metric("LOEO RMSE (+6h)", f"{fmt_it(m_st['rmse_6h'])} m", "Banda: ±0,45 m")
+        c5.metric("LOEO RMSE (+10h)", f"{fmt_it(m_st.get('rmse_10h'))} m", "Banda: ±0,65 m")
 
         df_cal = calib_tables_cached.get(st_name)
         if df_cal is not None and not df_cal.empty:
